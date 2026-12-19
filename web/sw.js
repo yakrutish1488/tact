@@ -1,5 +1,5 @@
-const CACHE = 'tact-shell-v17';
-const ASSETS = ['./icon.svg', './manifest.webmanifest'];
+const CACHE = 'tact-shell-v18';
+const ASSETS = ['./icon.svg', './icon-180.png', './icon-512.png', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -27,7 +27,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req, { cache: 'no-store' })
       .then((res) => {
-        if (res.ok && (url.pathname.endsWith('.svg') || url.pathname.endsWith('.webmanifest'))) {
+        if (res.ok && (url.pathname.endsWith('.svg') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webmanifest'))) {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
         }

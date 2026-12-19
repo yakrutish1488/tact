@@ -12,7 +12,7 @@ let toolCache = { checkedAt: 0, ytdlp: null, ffmpeg: null, whisper: null, python
 let chartCache = { at: 0, data: null };
 let ytdlpCookiesPath = '';
 
-const JAMENDO_CLIENT_ID = process.env.JAMENDO_CLIENT_ID || '709fa152';
+const JAMENDO_CLIENT_ID = process.env.JAMENDO_CLIENT_ID || '';
 
 export function setYtdlpCookiesPath(p) {
   ytdlpCookiesPath = typeof p === 'string' ? p.trim() : '';
@@ -250,7 +250,10 @@ async function searchAudius(query, limit, offset, signal) {
   const url = `${host}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=TactPlayer&limit=${limit}&offset=${offset}&sort_method=popular`;
   const data = await fetchJson(url, 2800, signal);
   const items = Array.isArray(data?.data) ? data.data : [];
-  return items.slice(0, limit).map((t) => mapAudiusTrack(t, host));
+  return items
+    .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
+    .slice(0, limit)
+    .map((t) => mapAudiusTrack(t, host));
 }
 
 async function searchJamendo(query, limit, offset, signal) {
@@ -410,7 +413,7 @@ export async function getTrendingCharts() {
       const host = await getAudiusHost();
       const data = await fetchJson(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=12`, 4500);
       const list = Array.isArray(data?.data) ? data.data : [];
-      return list.map((t) => ({ ...mapAudiusTrack(t, host), is_hit: true }));
+      return list.filter((t) => t && t.is_streamable !== false && !t.is_stream_gated).map((t) => ({ ...mapAudiusTrack(t, host), is_hit: true }));
     })(),
     fetchJson('https://api.deezer.com/chart/0/tracks?limit=15', 4000)
   ]);
@@ -454,7 +457,7 @@ export async function searchExternal(query, sources = ['audius', 'jamendo', 'you
     labels.push('audius');
     tasks.push(searchAudius(q, safeLimit, safeOffset, signal));
   }
-  if (sortedSources.includes('jamendo')) {
+  if (JAMENDO_CLIENT_ID && sortedSources.includes('jamendo')) {
     labels.push('jamendo');
     tasks.push(searchJamendo(q, safeLimit, safeOffset, signal));
   }

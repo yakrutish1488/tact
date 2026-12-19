@@ -148,10 +148,13 @@ function applyTheme(t) {
 function applyUiScale(pct, persist = true) {
   const safe = Math.max(80, Math.min(135, Math.round(Number(pct) || 110)));
   store.uiScale = safe;
-  document.documentElement.style.zoom = `${safe}%`;
-  document.documentElement.style.setProperty('--ui-zoom', String(safe / 100));
+  // Disable CSS zoom on phones so iOS/Android viewport units and fixed sheets stay aligned
+  const isPhone = window.innerWidth <= 760;
+  document.documentElement.style.zoom = isPhone ? '' : `${safe}%`;
+  document.documentElement.style.setProperty('--ui-zoom', isPhone ? '1' : String(safe / 100));
   if (persist) localStorage.setItem('tact_ui_scale', String(safe));
 }
+window.addEventListener('resize', () => applyUiScale(store.uiScale, false));
 
 function applyRightPane() {
   document.querySelector('.workspace')?.classList.toggle('no-right', !store.rightOpen);
@@ -363,7 +366,6 @@ async function api(path, opts = {}) {
 
 // Standalone direct APIs so Android APK / iOS IPA / GitHub Pages play music immediately without a PC server
 let standaloneAudiusHost = '';
-const JAMENDO_CLIENT_ID = '709fa152';
 
 function loadLocalList(key) {
   try {
@@ -435,69 +437,24 @@ function mapStandaloneAudius(t, host) {
 
 async function loadStandaloneCharts() {
   const host = await getStandaloneAudiusHost();
-  const r = await fetch(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=25`);
+  const r = await fetch(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=30`);
   const j = await r.json();
-  const playable = (Array.isArray(j?.data) ? j.data : []).map((t) => mapStandaloneAudius(t, host));
+  const playable = (Array.isArray(j?.data) ? j.data : [])
+    .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
+    .map((t) => mapStandaloneAudius(t, host));
   return { playable, chartHits: [] };
 }
 
-async function searchStandalone(q, limit = 20, offset = 0, sources = ['audius', 'jamendo']) {
-  const likes = new Set(loadLocalList('tact_local_likes').map(trackKey));
-  const tasks = [];
-  if (sources.includes('audius')) {
-    tasks.push((async () => {
-      const host = await getStandaloneAudiusHost();
-      const r = await fetch(`${host}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=TactPlayer&limit=${limit}&offset=${offset}&sort_method=popular`);
-      const j = await r.json();
-      return (Array.isArray(j?.data) ? j.data : []).slice(0, limit).map((t) => mapStandaloneAudius(t, host));
-    })());
-  }
-  if (sources.includes('jamendo')) {
-    tasks.push((async () => {
-      const p = new URLSearchParams({
-        client_id: JAMENDO_CLIENT_ID,
-        format: 'json',
-        limit: String(limit),
-        offset: String(offset),
-        search: q,
-        order: 'popularity_total',
-        audioformat: 'mp32'
-      });
-      const r = await fetch(`https://api.jamendo.com/v3.0/tracks/?${p.toString()}`);
-      const j = await r.json();
-      return (Array.isArray(j?.results) ? j.results : [])
-        .filter((t) => t.audio)
-        .slice(0, limit)
-        .map((t) => {
-          const item = {
-            source: 'jamendo',
-            external_id: String(t.id),
-            title: t.name || 'Untitled',
-            artist: t.artist_name || 'Unknown',
-            album: t.album_name || '',
-            genre: '',
-            duration: Number.isFinite(Number(t.duration)) ? Math.round(Number(t.duration)) : 0,
-            cover_url: t.image || t.album_image || '',
-            stream_url: t.audio,
-            source_url: t.shareurl || '',
-            is_preview: false,
-            popularity: 1000
-          };
-          item.liked = likes.has(trackKey(item));
-          return item;
-        });
-    })());
-  }
-  const settled = await Promise.allSettled(tasks);
-  const items = [];
-  let hasMore = false;
-  for (const res of settled) {
-    if (res.status === 'fulfilled') {
-      if (res.value.length >= limit) hasMore = true;
-      items.push(...res.value);
-    }
-  }
-  return { items, hasMore };
+async function searchStandalone(q, limit = 20, offset = 0) {
+  const host = await getStandaloneAudiusHost();
+  const r = await fetch(`${host}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=TactPlayer&limit=${limit}&offset=${offset}&sort_method=popular`);
+  const j = await r.json();
+  const raw = Array.isArray(j?.data) ? j.data : [];
+  const items = raw
+    .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
+    .slice(0, limit)
+    .map((t) => mapStandaloneAudius(t, host));
+  return { items, hasMore: raw.length >= limit };
 }
 
 async function fetchStandaloneLyrics(track) {
@@ -1013,26 +970,40 @@ async function playTrackLocal(track, startPos = 0, autoplay = true, existingSeq 
   metaAbort = new AbortController();
   const mSig = metaAbort.signal;
 
-  clearAudioSource();
+  // Resolve direct streams synchronously so iOS Safari keeps the user gesture token for audio.play()
+  const isDirectFast = (track.source === 'community' && track.id) ||
+    ((track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') && track.stream_url);
+  const needProxy = !store.standalone && (store.eqEnabled || eqSourceReady) && track.id && track.source !== 'community';
+
+  let streamUrl = '';
+  if (isDirectFast && !needProxy) {
+    streamUrl = track.source === 'community' ? apiUrl(`/api/tracks/${track.id}/stream`) : track.stream_url;
+    audio.pause();
+  } else {
+    clearAudioSource();
+  }
   store.currentTrack = track;
   store.position = startPos;
   store.duration = track.duration || 0;
   updatePlayerUI();
   highlightPlayingRows();
 
-  let streamUrl = '';
-  try {
-    streamUrl = await resolveStreamCached(track, ctrl.signal);
-  } catch (err) {
-    if (mySeq !== playSeq || ctrl.signal.aborted) return;
-    store.playing = false;
-    updatePlayerUI();
-    throw err;
+  if (!streamUrl) {
+    try {
+      streamUrl = await resolveStreamCached(track, ctrl.signal);
+    } catch (err) {
+      if (mySeq !== playSeq || ctrl.signal.aborted) return;
+      store.playing = false;
+      updatePlayerUI();
+      throw err;
+    }
   }
   if (mySeq !== playSeq || ctrl.signal.aborted) return;
   if (!streamUrl) throw new Error('Аудиопоток недоступен');
 
-  if (store.eqEnabled || eqSourceReady) {
+  // Only set CORS anonymous on our own /api/ endpoints; direct Audius Range 206 omits ACAO and fails in iOS Safari otherwise
+  const isLocalApi = streamUrl.startsWith('/api/') || (store.serverUrl && streamUrl.startsWith(store.serverUrl + '/api/'));
+  if ((store.eqEnabled || eqSourceReady) && isLocalApi) {
     audio.crossOrigin = 'anonymous';
     syncEqFilters();
   } else {
@@ -1040,8 +1011,10 @@ async function playTrackLocal(track, startPos = 0, autoplay = true, existingSeq 
   }
 
   audio.src = streamUrl;
-  try { audio.currentTime = startPos; } catch {}
-  audio.load();
+  if (startPos > 0) {
+    try { audio.currentTime = startPos; } catch {}
+  }
+  if (!isDirectFast) audio.load();
   if (store.sinkId && 'setSinkId' in audio) audio.setSinkId(store.sinkId).catch(() => {});
 
   // Always enforce explicit startPos (including 0) once metadata arrives so browser never resumes old offset
@@ -2362,17 +2335,17 @@ function renderView() {
       <div class="page-head">
         <div>
           <h1 class="page-title">${store.searchQuery ? `Поиск: ${esc(store.searchQuery)}` : 'Поиск и хиты'}</h1>
-          <div class="page-sub">Быстрая выдача Audius/Jamendo + догрузка SoundCloud/YouTube</div>
+          <div class="page-sub">${store.standalone ? 'Поиск полных треков на Audius' : 'Быстрая выдача Audius + догрузка SoundCloud/YouTube'}</div>
         </div>
       </div>
       <div class="toolbar" style="margin-top:-6px">
-        ${['audius', 'jamendo', 'soundcloud', 'youtube'].map((key) =>
+        ${(store.standalone ? ['audius'] : ['audius', 'jamendo', 'soundcloud', 'youtube']).map((key) =>
           `<button class="chip-btn ${s[key] ? 'active' : ''}" data-src="${key}">${key}</button>`
         ).join('')}
       </div>
       ${store.standalone ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
-        <span class="small-text muted">Автономный режим: доступны Audius и Jamendo. Для SoundCloud / YouTube подключите ПК-сервер.</span>
+        <span class="small-text muted">Автономный режим: Audius + тексты LRCLIB. Для SoundCloud / YouTube подключите ПК-сервер.</span>
         <button class="btn ghost sm" id="btnGoDevices">Подключить ПК</button>
       </div>` : (!hasYtdlp ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
