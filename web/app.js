@@ -399,6 +399,29 @@ function parseServerInput(raw) {
   return { baseUrl: u.origin, pairCode: u.searchParams.get('pair') || '' };
 }
 
+async function connectToServer(raw) {
+  const { baseUrl, pairCode } = parseServerInput(raw);
+  if (!baseUrl) throw new Error('Введите адрес сервера');
+  // HTTPS pages (GitHub Pages) block HTTP LAN fetches via Mixed Content ("Load failed" in iOS Safari)
+  if (!isNativeShell && location.protocol === 'https:' && baseUrl.startsWith('http://')) {
+    location.href = pairCode ? `${baseUrl}/?pair=${encodeURIComponent(pairCode)}` : baseUrl;
+    return;
+  }
+  const r = await fetch(`${baseUrl}/api/health`);
+  if (!r.ok) throw new Error('Сервер не ответил');
+  localStorage.setItem('tact_server_url', baseUrl);
+  store.serverUrl = baseUrl;
+  store.standalone = false;
+  if (pairCode) {
+    const claim = await api('/api/auth/claim-pair', { method: 'POST', json: { code: pairCode } });
+    store.token = claim.token;
+    store.user = claim.user;
+    localStorage.setItem('tact_token', claim.token);
+  }
+  toast('Подключено к ' + baseUrl);
+  location.reload();
+}
+
 async function getStandaloneAudiusHost() {
   if (standaloneAudiusHost) return standaloneAudiusHost;
   try {
@@ -2835,20 +2858,7 @@ function renderView() {
       const raw = el.querySelector('#serverUrlInput').value.trim();
       if (!raw) return;
       try {
-        const { baseUrl, pairCode } = parseServerInput(raw);
-        const r = await fetch(`${baseUrl}/api/health`);
-        if (!r.ok) throw new Error('Сервер не ответил');
-        localStorage.setItem('tact_server_url', baseUrl);
-        store.serverUrl = baseUrl;
-        store.standalone = false;
-        if (pairCode) {
-          const claim = await api('/api/auth/claim-pair', { method: 'POST', json: { code: pairCode } });
-          store.token = claim.token;
-          store.user = claim.user;
-          localStorage.setItem('tact_token', claim.token);
-        }
-        toast('Подключено к ' + baseUrl);
-        location.reload();
+        await connectToServer(raw);
       } catch (err) {
         toast('Не удалось подключиться: ' + err.message);
       }
@@ -3353,20 +3363,7 @@ function openAuthModal() {
         const raw = box.querySelector('#mSrvUrl').value.trim();
         if (!raw) return toast('Введите адрес сервера');
         try {
-          const { baseUrl, pairCode } = parseServerInput(raw);
-          const r = await fetch(`${baseUrl}/api/health`);
-          if (!r.ok) throw new Error('Сервер не ответил');
-          localStorage.setItem('tact_server_url', baseUrl);
-          store.serverUrl = baseUrl;
-          store.standalone = false;
-          if (pairCode) {
-            const claim = await api('/api/auth/claim-pair', { method: 'POST', json: { code: pairCode } });
-            store.token = claim.token;
-            store.user = claim.user;
-            localStorage.setItem('tact_token', claim.token);
-          }
-          toast('Подключено к ' + baseUrl);
-          location.reload();
+          await connectToServer(raw);
         } catch (err) {
           toast('Не удалось подключиться: ' + err.message);
         }

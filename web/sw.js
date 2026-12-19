@@ -1,4 +1,4 @@
-const CACHE = 'tact-shell-v20';
+const CACHE = 'tact-shell-v21';
 const ASSETS = ['./icon.svg', './icon-180.png', './icon-512.png', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

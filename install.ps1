@@ -4,7 +4,21 @@
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
   $repo = 'yakrutish1488/tact'
-  $installDir = Join-Path $env:LOCALAPPDATA 'tact'
+  $defaultDir = Join-Path $env:LOCALAPPDATA 'tact'
+  $installDir = if ($env:TACT_DIR) { $env:TACT_DIR.Trim() } else { '' }
+  if (-not $installDir) {
+    if (Test-Path 'D:\tact') { $defaultDir = 'D:\tact' }
+    $chosen = Read-Host "[tact] Install folder (Enter = $defaultDir, or e.g. D:\tact)"
+    if ($chosen -and $chosen.Trim()) {
+      $installDir = $chosen.Trim().Trim('"')
+    } else {
+      $installDir = $defaultDir
+    }
+  }
+  if ($installDir -match '^[A-Za-z]:?\\?$') {
+    $drive = $installDir.Substring(0, 1).ToUpper()
+    $installDir = "${drive}:\tact"
+  }
   $releaseUrl = "https://github.com/$repo/releases/latest/download/tact-windows.zip"
   $sourceUrl = "https://github.com/$repo/archive/refs/heads/main.zip"
   $tmpZip = Join-Path $env:TEMP 'tact-install.zip'

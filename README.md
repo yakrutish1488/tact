@@ -23,7 +23,11 @@
 irm https://raw.githubusercontent.com/yakrutish1488/tact/main/install.ps1 | iex
 ```
 
-Скрипт скачает последнюю версию в `%LOCALAPPDATA%\tact` (не затирая вашу папку `data/` при обновлении), доустановит через `winget` недостающие `Node.js LTS`, `yt-dlp` и `FFmpeg`, создаст ярлык на рабочем столе и сразу запустит **tact**.
+Скрипт спросит папку установки (можно нажать `Enter` или ввести, например, `D:\tact`), скачает последнюю версию (не затирая `data/` при обновлении), доустановит через `winget --source winget` недостающие `Node.js LTS`, `yt-dlp` и `FFmpeg`, создаст ярлык на рабочем столе и сразу запустит **tact**. Чтобы задать путь заранее без вопроса:
+
+```powershell
+$env:TACT_DIR='D:\tact'; irm https://raw.githubusercontent.com/yakrutish1488/tact/main/install.ps1 | iex
+```
 
 ### Вариант 2: готовый архив из Releases
 1. Скачайте `tact-windows.zip` со страницы **Releases** и распакуйте в удобную папку (например, `C:\tact`).
