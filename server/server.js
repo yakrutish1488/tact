@@ -629,7 +629,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, version: '2026-12-19.20', uptime: Math.round(process.uptime()) });
+      return sendJson(res, 200, { ok: true, version: '2026-12-19.21', uptime: Math.round(process.uptime()) });
     }
 
     if (pathname === '/api/media-key' && method === 'POST') {

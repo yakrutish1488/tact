@@ -141,7 +141,8 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
     }
   }
 
-  function joinOrCreateJam(userId, initialState, targetCode) {
+  function joinOrCreateJam(client, initialState, targetCode) {
+    const userId = client.userId;
     const curCode = userJam.get(userId);
     if (curCode && targetCode && curCode === targetCode) {
       const existing = jams.get(curCode);
@@ -156,11 +157,17 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
     if (targetCode && !jam) return null;
     if (!jam) {
       const code = crypto.randomBytes(3).toString('hex').toUpperCase();
+      const baseState = initialState || getRoom(userId).state;
       jam = {
         code,
         hostUserId: userId,
         members: new Set([userId]),
-        state: initialState ? { ...initialState, updatedAt: Date.now() } : getRoom(userId).state,
+        state: baseState ? {
+          ...baseState,
+          updatedBy: userId,
+          updatedByDeviceId: client.deviceId,
+          updatedAt: Date.now()
+        } : null,
         updatedAt: Date.now()
       };
       jams.set(code, jam);
@@ -295,7 +302,7 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
         fromName: client.name
       });
     } else if (msg.type === 'jam_create') {
-      joinOrCreateJam(client.userId, msg.state || null, null);
+      joinOrCreateJam(client, msg.state || null, null);
     } else if (msg.type === 'jam_join') {
       let code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
       if (!code && Number.isFinite(Number(msg.friendUserId))) {
@@ -305,7 +312,7 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
         sendJson(client, { type: 'error', message: 'Комната совместного прослушивания не найдена' });
         return;
       }
-      const jam = joinOrCreateJam(client.userId, null, code);
+      const jam = joinOrCreateJam(client, null, code);
       if (!jam) {
         sendJson(client, { type: 'error', message: 'Код комнаты истёк или не найден' });
       }
@@ -323,6 +330,7 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
         duration: Number.isFinite(msg.state.duration) ? Math.max(0, msg.state.duration) : 0,
         playing: Boolean(msg.state.playing),
         updatedBy: client.userId,
+        updatedByDeviceId: client.deviceId,
         updatedAt: Date.now()
       };
       jam.updatedAt = Date.now();

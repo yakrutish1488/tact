@@ -835,12 +835,16 @@ function connectWs() {
     } else if (msg.type === 'jam') {
       store.jam = msg.jam || null;
       updateJamBanner();
-      if (store.jam?.state?.track && store.jam.state.updatedBy !== store.user?.id && !isControllingRemote()) {
-        await applyJamState(store.jam.state);
+      const st = store.jam?.state;
+      const fromMe = st && st.updatedByDeviceId
+        ? st.updatedByDeviceId === store.deviceId
+        : st?.updatedBy === store.user?.id;
+      if (st?.track && !fromMe && !isControllingRemote()) {
+        await applyJamState(st);
       }
       if (store.view === 'friends') renderView();
     } else if (msg.type === 'jam_state' && msg.state) {
-      if (store.jam && msg.code === store.jam.code) {
+      if (store.jam && msg.code === store.jam.code && msg.state.updatedByDeviceId !== store.deviceId) {
         store.jam.state = msg.state;
         await applyJamState(msg.state);
       }
@@ -874,15 +878,18 @@ function connectWs() {
   };
 }
 
+let jamSyncTimer = 0;
+
 async function applyJamState(s) {
   if (!s || !s.track) return;
+  clearTimeout(jamSyncTimer);
   applyingJamSync = true;
   try {
     const elapsed = s.playing && s.updatedAt ? Math.max(0, (Date.now() - s.updatedAt) / 1000) : 0;
     const targetPos = (Number(s.position) || 0) + elapsed;
     const sameTrack = store.currentTrack && (
       (s.track.id && store.currentTrack.id === s.track.id) ||
-      (s.track.source === store.currentTrack.source && s.track.external_id === store.currentTrack.external_id)
+      (s.track.source === store.currentTrack.source && s.track.external_id === s.track.external_id)
     );
     if (!sameTrack) {
       const saved = await ensureTrackSaved(s.track);
@@ -890,14 +897,17 @@ async function applyJamState(s) {
       store.queueIndex = Number.isFinite(s.queueIndex) ? s.queueIndex : 0;
       await playTrackLocal(saved, targetPos, Boolean(s.playing));
     } else {
-      if (Math.abs((audio.currentTime || 0) - targetPos) > 1.8 && audio.src) {
-        audio.currentTime = targetPos;
+      const canSeek = audio.readyState >= 1 && audio.seekable && audio.seekable.length > 0 &&
+        targetPos <= audio.seekable.end(audio.seekable.length - 1);
+      if (canSeek && Math.abs((audio.currentTime || 0) - targetPos) > 1.8 && audio.src) {
+        try { audio.currentTime = targetPos; } catch {}
       }
       if (s.playing && audio.paused && audio.src) await audio.play().catch(() => {});
       else if (!s.playing && !audio.paused) audio.pause();
     }
   } finally {
-    setTimeout(() => { applyingJamSync = false; }, 120);
+    // Hold cooldown longer than slow stream buffering so play/pause events do not echo back as jam_sync
+    jamSyncTimer = setTimeout(() => { applyingJamSync = false; }, 900);
   }
 }
 
@@ -2661,6 +2671,23 @@ function renderView() {
     };
     renderSearchResults();
   } else if (store.view === 'friends') {
+    if (store.standalone) {
+      el.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">Друзья и Jam</h1>
+            <div class="page-sub">Аккаунты, заявки в друзья и совместное прослушивание работают через сервер tact</div>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Подключите сервер</h3>
+          <div class="muted small-text" style="margin-bottom:12px">Вставьте HTTPS-ссылку вашего сервера (например, облачный Render или ссылку из <code>share-online.bat</code> на ПК) — тогда на телефоне без одного Wi-Fi заработают аккаунты, друзья, Jam, SoundCloud и YouTube.</div>
+          <button class="btn sm" id="btnFriendsConnect">Подключить сервер</button>
+        </div>
+      `;
+      el.querySelector('#btnFriendsConnect').onclick = openAuthModal;
+      return;
+    }
     const f = store.friends || { friends: [], incoming: [], outgoing: [] };
     el.innerHTML = `
       <div class="page-head">
@@ -2710,14 +2737,22 @@ function renderView() {
       doUserSearch('');
     }
 
+    const ensureWsReady = () => {
+      if (!store.ws || store.ws.readyState !== WebSocket.OPEN) {
+        toast('Нет связи с сервером — переподключение...');
+        connectWs();
+        return false;
+      }
+      return true;
+    };
     const jc = el.querySelector('#btnJamCreate');
-    if (jc) jc.onclick = () => sendWs({ type: 'jam_create', state: localStateSnapshot() });
+    if (jc) jc.onclick = () => { if (ensureWsReady()) sendWs({ type: 'jam_create', state: localStateSnapshot() }); };
     const jl = el.querySelector('#btnJamLeave2');
-    if (jl) jl.onclick = () => sendWs({ type: 'jam_leave' });
+    if (jl) jl.onclick = () => { if (ensureWsReady()) sendWs({ type: 'jam_leave' }); };
     el.querySelector('#btnJamJoin').onclick = () => {
       const code = el.querySelector('#jamCodeInput').value.trim().toUpperCase();
       if (!code) return toast('Введите код комнаты');
-      sendWs({ type: 'jam_join', code });
+      if (ensureWsReady()) sendWs({ type: 'jam_join', code });
     };
     if (f.incoming.length) renderUserRows(el.querySelector('#friendsIn'), f.incoming.map((x) => ({ ...x, relation: 'incoming' })), refreshFriends);
     renderUserRows(el.querySelector('#friendsList'), f.friends.map((x) => ({ ...x, relation: 'friends' })), refreshFriends);

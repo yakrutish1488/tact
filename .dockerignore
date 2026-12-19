@@ -1,0 +1,7 @@
+data/
+dist/
+desktop/
+mobile/
+.git/
+*.log
+node_modules/
