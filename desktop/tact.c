@@ -798,7 +798,7 @@ static int start_node_server(void) {
     if (!find_node_exe(node_exe, MAX_PATH)) {
         MessageBoxW(
             NULL,
-            L"Node.js не найден.\nУстановите Node.js LTS (>= 22.5) командой:\nwinget install --id OpenJS.NodeJS.LTS --source winget -e\nили с сайта https://nodejs.org/",
+            L"Node.js не найден.\nУстановите Node.js LTS (>= 22.13) командой:\nwinget install --id OpenJS.NodeJS.LTS --source winget -e\nили с сайта https://nodejs.org/",
             L"tact",
             MB_OK | MB_ICONERROR
         );
@@ -853,7 +853,7 @@ static int start_node_server(void) {
 
     MessageBoxW(
         NULL,
-        L"Сервер tact не запустился на порту 4321.\nПроверьте, что установлен Node.js >= 22.5, и посмотрите data\\server.log.",
+        L"Сервер tact не запустился на порту 4321.\nПроверьте, что установлен Node.js >= 22.13, и посмотрите data\\server.log.",
         L"tact",
         MB_OK | MB_ICONERROR
     );

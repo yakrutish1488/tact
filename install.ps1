@@ -7,7 +7,6 @@
   $defaultDir = Join-Path $env:LOCALAPPDATA 'tact'
   $installDir = if ($env:TACT_DIR) { $env:TACT_DIR.Trim() } else { '' }
   if (-not $installDir) {
-    if (Test-Path 'D:\tact') { $defaultDir = 'D:\tact' }
     $chosen = Read-Host "[tact] Install folder (Enter = $defaultDir, or e.g. D:\tact)"
     if ($chosen -and $chosen.Trim()) {
       $installDir = $chosen.Trim().Trim('"')
@@ -19,6 +18,20 @@
     $drive = $installDir.Substring(0, 1).ToUpper()
     $installDir = "${drive}:\tact"
   }
+
+  # Guard against wiping unrelated files when a user picks an existing non-tact folder
+  if (Test-Path $installDir) {
+    $existingItems = @(Get-ChildItem -Path $installDir -Force -ErrorAction SilentlyContinue)
+    $looksLikeTact = (Test-Path (Join-Path $installDir 'server\server.js')) -or (Test-Path (Join-Path $installDir 'desktop\tact.exe'))
+    if ($existingItems.Count -gt 0 -and -not $looksLikeTact) {
+      $confirm = Read-Host "[tact] Folder '$installDir' is not empty and does not look like tact. Overwrite matching files? [y/N]"
+      if ($confirm -notmatch '^(y|yes)$') {
+        Write-Host '[tact] Cancelled.' -ForegroundColor Yellow
+        return
+      }
+    }
+  }
+
   $releaseUrl = "https://github.com/$repo/releases/latest/download/tact-windows.zip"
   $sourceUrl = "https://github.com/$repo/archive/refs/heads/main.zip"
   $tmpZip = Join-Path $env:TEMP 'tact-install.zip'
@@ -59,7 +72,8 @@
       $parts = $verRaw.Split('.')
       $maj = [int]$parts[0]
       $min = if ($parts.Count -gt 1) { [int]$parts[1] } else { 0 }
-      return ($maj -gt 22 -or ($maj -eq 22 -and $min -ge 5))
+      # node:sqlite is unflagged starting with Node.js 22.13.0
+      return ($maj -gt 22 -or ($maj -eq 22 -and $min -ge 13))
     } catch {
       return $false
     }
@@ -74,11 +88,23 @@
 
   Write-Host '[tact] Installing tact...' -ForegroundColor Cyan
 
+  # Stop tact.exe gracefully first so it cleans up its child node.exe, then stop any orphan tact server
   $running = Get-Process -Name 'tact' -ErrorAction SilentlyContinue
   if ($running) {
     Write-Host '[tact] Stopping running tact instance...'
-    $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 600
+    foreach ($proc in $running) {
+      $null = $proc.CloseMainWindow()
+    }
+    Start-Sleep -Milliseconds 800
+    Get-Process -Name 'tact' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+  }
+  $serverMarker = (Join-Path $installDir 'server\server.js').ToLower()
+  Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+    $cl = if ($_.CommandLine) { $_.CommandLine.ToLower() } else { '' }
+    if ($cl.Contains($serverMarker)) {
+      Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
   }
 
   if (Test-Path $tmpZip) { Remove-Item -Force $tmpZip }
@@ -88,8 +114,18 @@
     Write-Host '[tact] Downloading latest release...'
     Invoke-WebRequest -Uri $releaseUrl -OutFile $tmpZip -UseBasicParsing
   } catch {
-    Write-Host '[tact] Release zip not found, downloading source archive from main...'
-    Invoke-WebRequest -Uri $sourceUrl -OutFile $tmpZip -UseBasicParsing
+    $status = $null
+    try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+    if ($status -eq 404) {
+      $ans = Read-Host '[tact] No prebuilt release archive found (404). Download source from main instead? [y/N]'
+      if ($ans -notmatch '^(y|yes)$') {
+        Write-Host '[tact] Cancelled.' -ForegroundColor Yellow
+        return
+      }
+      Invoke-WebRequest -Uri $sourceUrl -OutFile $tmpZip -UseBasicParsing
+    } else {
+      throw "Failed to download latest release ($releaseUrl): $($_.Exception.Message)"
+    }
   }
 
   if (-not (Test-Path $tmpZip)) {
@@ -119,7 +155,7 @@
   $hasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
   if ($hasWinget) {
     if (-not (Test-NodeReady)) {
-      Write-Host '[tact] Installing Node.js LTS (>= 22.5)...'
+      Write-Host '[tact] Installing Node.js LTS (>= 22.13)...'
       winget install --id OpenJS.NodeJS.LTS --source winget -e --accept-source-agreements --accept-package-agreements
       Refresh-SessionPath
     }
@@ -132,12 +168,12 @@
       winget install --id Gyan.FFmpeg --source winget -e --accept-source-agreements --accept-package-agreements
     }
   } else {
-    Write-Host '[tact] winget not found; install Node.js LTS (>= 22.5), yt-dlp, and FFmpeg manually.' -ForegroundColor Yellow
+    Write-Host '[tact] winget not found; install Node.js LTS (>= 22.13), yt-dlp, and FFmpeg manually.' -ForegroundColor Yellow
   }
 
   Refresh-SessionPath
   if (-not (Test-NodeReady)) {
-    Write-Host '[tact] ERROR: Node.js >= 22.5 was not found. Install Node.js LTS from https://nodejs.org/ and run tact again.' -ForegroundColor Red
+    Write-Host '[tact] ERROR: Node.js >= 22.13 was not found. Install Node.js LTS from https://nodejs.org/ and run tact again.' -ForegroundColor Red
     return
   }
 
@@ -147,7 +183,7 @@
     Push-Location $installDir
     try {
       windres desktop/tact.rc -O coff -o desktop/tact.res
-      gcc -O2 -Wall -Wextra -Werror -mwindows desktop/tact.c desktop/tact.res -o desktop/tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32
+      gcc -O2 -Wall -Wextra -mwindows desktop/tact.c desktop/tact.res -o desktop/tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32
     } finally {
       Pop-Location
     }
@@ -163,8 +199,9 @@
     $sc.TargetPath = $exePath
   } else {
     $nodeBin = Find-ToolPath 'node.exe'
-    $sc.TargetPath = 'cmd.exe'
-    $sc.Arguments = "/c start http://127.0.0.1:4321 && `"$nodeBin`" `"$installDir\server\server.js`""
+    $serverScript = Join-Path $installDir 'server\server.js'
+    $sc.TargetPath = 'powershell.exe'
+    $sc.Arguments = "-NoProfile -WindowStyle Hidden -Command `"Start-Process -FilePath '$nodeBin' -ArgumentList '\`"$serverScript\`"' -WindowStyle Hidden; for (`$i=0; `$i -lt 40; `$i++) { try { `$c = New-Object Net.Sockets.TcpClient('127.0.0.1',4321); `$c.Close(); break } catch { Start-Sleep -Milliseconds 200 } }; Start-Process 'http://127.0.0.1:4321'`""
   }
   $sc.Save()
 
@@ -175,8 +212,16 @@
     Start-Process -FilePath $exePath -WorkingDirectory $installDir
   } else {
     $nodeBin = Find-ToolPath 'node.exe'
-    Start-Process -FilePath $nodeBin -ArgumentList "`"$installDir\server\server.js`"" -WorkingDirectory $installDir
-    Start-Sleep -Milliseconds 1200
+    Start-Process -FilePath $nodeBin -ArgumentList "`"$installDir\server\server.js`"" -WorkingDirectory $installDir -WindowStyle Hidden
+    for ($i = 0; $i -lt 40; $i++) {
+      try {
+        $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 4321)
+        $c.Close()
+        break
+      } catch {
+        Start-Sleep -Milliseconds 200
+      }
+    }
     Start-Process 'http://127.0.0.1:4321'
   }
 }

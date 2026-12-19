@@ -12,7 +12,7 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png">
-  <link rel="stylesheet" href="./style.css?v=22">
+  <link rel="stylesheet" href="./style.css?v=23">
 </head>
 <body>
   <div class="boot-splash" id="bootSplash" aria-live="polite">
@@ -25,7 +25,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <button class="brand-btn" id="btnBrandHome" title="tact">
-          <img src="./icon.svg" alt="" width="26" height="26">
+          <img src="./icon.svg" alt="" aria-hidden="true" width="26" height="26">
         </button>
         <button class="circle-btn" id="btnTopHome" data-view="home" title="Главная">
           <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
@@ -42,11 +42,11 @@
         </button>
         <button class="icon-btn top-icon" id="btnTopDevices" title="Устройства (Connect)">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 18h5"/><rect x="17" y="9" width="5" height="11" rx="1.5"/></svg>
-          <span class="mini-badge hidden" id="deviceCount">1</span>
+          <span class="mini-badge hidden" id="deviceCount"></span>
         </button>
         <button class="icon-btn top-icon" id="btnTopFriends" title="Друзья и совместное прослушивание">
           <svg viewBox="0 0 24 24"><path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 20v-2a3.5 3.5 0 0 0-2.6-3.4M16.5 3.6a3.5 3.5 0 0 1 0 6.8"/></svg>
-          <span class="mini-badge hidden" id="friendBadge">0</span>
+          <span class="mini-badge hidden" id="friendBadge"></span>
         </button>
         <div class="account-wrap">
           <button class="avatar-btn" id="btnAccountMenu" title="Аккаунт"></button>
@@ -193,7 +193,7 @@
     <div class="expanded-shell">
       <header class="expanded-top">
         <div class="expanded-top-left">
-          <img src="./icon.svg" alt="" width="20" height="20">
+          <img src="./icon.svg" alt="" aria-hidden="true" width="20" height="20">
           <span class="expanded-source" id="expSource">tact</span>
         </div>
         <button class="icon-btn expanded-close" id="btnCloseExpanded" title="Свернуть (Esc)">
@@ -284,6 +284,6 @@
   <div class="toast hidden" id="toast" title="Нажмите, чтобы скрыть"></div>
   <audio id="audio" preload="metadata" playsinline></audio>
   <audio id="audioFade" preload="none" playsinline></audio>
-  <script type="module" src="./app.js?v=22"></script>
+  <script type="module" src="./app.js?v=23"></script>
 </body>
 </html>

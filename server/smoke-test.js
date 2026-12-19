@@ -429,6 +429,54 @@ try {
   assert.equal(typeof srPage.json.hasMore, 'boolean');
   assert.equal(typeof srPage.json.communityHasMore, 'boolean');
 
+  // 10e. Security hardening checks (SSRF literals, fake audio magic bytes, proxied admin lock)
+  assert.equal(isSafePublicUrl('http://2130706433/'), false);
+  assert.equal(isSafePublicUrl('http://0x7f000001/'), false);
+  assert.equal(isSafePublicUrl('http://[::ffff:127.0.0.1]/'), false);
+  assert.equal(isSafePublicUrl('http://100.64.0.1/'), false);
+  assert.equal(isSafePublicUrl('http://[fc00::1]/'), false);
+  assert.equal(isSafePublicUrl('http://169.254.169.254/latest/meta-data/'), false);
+
+  const badUpload = await req('/api/tracks/upload', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + tokenA,
+      'Content-Type': 'audio/mpeg',
+      'X-Track-Meta': Buffer.from(JSON.stringify({ filename: 'fake.mp3', title: 'Fake' })).toString('base64url')
+    },
+    body: Buffer.from('<html>not an audio file</html>')
+  });
+  assert.equal(badUpload.status, 400);
+
+  const remoteCfg = await req('/api/settings', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + tokenA,
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': '203.0.113.10'
+    },
+    body: JSON.stringify({ ytdlp_cookies_path: 'C:\\evil.txt' })
+  });
+  assert.equal(remoteCfg.status, 403);
+
+  const remoteDeps = await req('/api/system/install-deps', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + tokenA,
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': '203.0.113.10'
+    },
+    body: JSON.stringify({ ytdlp: true })
+  });
+  assert.equal(remoteDeps.status, 403);
+
+  const ssrfUrl = await req('/api/tracks/from-url', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + tokenA, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'http://127.0.0.1:4321/api/health' })
+  });
+  assert.equal(ssrfUrl.status, 400);
+
   // 11. Status, native audio devices & memory check
   const st = await req('/api/status', { headers: { Authorization: 'Bearer ' + tokenA } });
   assert.equal(st.status, 200);

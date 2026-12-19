@@ -2924,7 +2924,7 @@ function renderView() {
       if (!area) return;
       if (!store.pairInfo) { area.innerHTML = ''; return; }
       const urls = (store.pairInfo.lanUrls || []).map((u) => `<div class="small-text" style="word-break:break-all;margin-top:4px">${esc(u)}</div>`).join('');
-      area.innerHTML = `<div class="pair-box"><span class="pair-code">${esc(store.pairInfo.code)}</span><span class="muted small-text">действует 10 мин</span></div>${urls}`;
+      area.innerHTML = `<div class="pair-box"><span class="pair-code">${esc(store.pairInfo.code)}</span><span class="muted small-text">действует 3 мин</span></div>${urls}`;
     };
     renderPair();
     const genPairBtn = el.querySelector('#btnGenPair');

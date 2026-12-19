@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { createConnectHub } from './ws.js';
 import { createDiscordRpc } from './discord.js';
-import { clearStreamCache, detectTools, downloadToCache, findCachedTrackFile, getTrendingCharts, isSafePublicUrl, lookupCoverArt, resolveStreamInfo, resolveTrackFromUrl, searchExternal, setYtdlpCookiesPath } from './sources.js';
+import { assertPublicUrl, clearStreamCache, detectTools, downloadToCache, findCachedTrackFile, getTrendingCharts, isSafePublicUrl, lookupCoverArt, resolveStreamInfo, resolveTrackFromUrl, searchExternal, setYtdlpCookiesPath } from './sources.js';
 import { findOnlineLyrics, generateLyricsFromSubtitles, subtitlesToLrc } from './lyrics.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,7 +22,56 @@ const MAX_CACHE_BYTES = 500 * 1024 * 1024;
 const PORT = Number(process.env.PORT || 4321);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_UPLOAD_BYTES = 150 * 1024 * 1024;
+const MAX_TOTAL_UPLOAD_BYTES = Number(process.env.MAX_TOTAL_UPLOAD_BYTES || 2 * 1024 * 1024 * 1024);
 const MAX_COVER_BYTES = 4 * 1024 * 1024;
+const rateBuckets = new Map();
+
+function checkRateLimit(key, maxHits, windowMs) {
+  const now = Date.now();
+  const bucket = rateBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    if (rateBuckets.size > 5000) rateBuckets.clear();
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (bucket.count >= maxHits) return false;
+  bucket.count++;
+  return true;
+}
+
+function isLocalHostRequest(req) {
+  const addr = req.socket.remoteAddress || '';
+  const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  // Requests relayed via Cloudflare Tunnel / reverse proxy arrive from loopback with forwarding headers
+  return loopback && !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'] && !req.headers['x-real-ip'];
+}
+
+function clientIpKey(req) {
+  return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+}
+
+function hasValidAudioMagic(buf) {
+  if (!buf || buf.length < 4) return false;
+  if (buf.subarray(0, 3).toString('ascii') === 'ID3') return true;
+  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') return true;
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') return true;
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WAVE') return true;
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') return true;
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true;
+  // MPEG ADTS / MP3 frame sync
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return true;
+  return false;
+}
+
+function getDirSizeBytes(dir) {
+  let total = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      try { total += fs.statSync(path.join(dir, f)).size; } catch {}
+    }
+  } catch {}
+  return total;
+}
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(COVERS_DIR, { recursive: true });
@@ -629,13 +678,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, version: '2026-12-19.21', uptime: Math.round(process.uptime()) });
+      return sendJson(res, 200, { ok: true, version: '2026-12-19.22', uptime: Math.round(process.uptime()) });
     }
 
     if (pathname === '/api/media-key' && method === 'POST') {
-      const addr = req.socket.remoteAddress || '';
-      const isLoopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-      if (!isLoopback || req.headers.origin) {
+      if (!isLocalHostRequest(req) || req.headers.origin) {
         return sendJson(res, 403, { error: 'Forbidden' });
       }
       const body = await readJson(req, 4096);
@@ -653,6 +700,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/auth/register' && method === 'POST') {
+      if (!checkRateLimit('auth:' + clientIpKey(req), 25, 5 * 60 * 1000)) {
+        return sendJson(res, 429, { error: 'Слишком много попыток — подождите пару минут' });
+      }
       const body = await readJson(req);
       const username = String(body.username || '').trim();
       const displayName = String(body.displayName || username).trim().slice(0, 40);
@@ -674,6 +724,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
+      if (!checkRateLimit('auth:' + clientIpKey(req), 25, 5 * 60 * 1000)) {
+        return sendJson(res, 429, { error: 'Слишком много попыток — подождите пару минут' });
+      }
       const body = await readJson(req);
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
@@ -736,6 +789,11 @@ const server = http.createServer(async (req, res) => {
       }
       if (!info || !info.url || !isSafePublicUrl(info.url)) {
         return sendJson(res, 400, { error: 'Недоступный источник потока' });
+      }
+      try {
+        await assertPublicUrl(info.url);
+      } catch {
+        return sendJson(res, 400, { error: 'Запрещённый адрес источника потока' });
       }
       // For HLS (.m3u8) tracks (common on SoundCloud/YouTube), download full file cleanly first so seeking & duration work properly
       if (info.isHls) {
@@ -872,6 +930,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (pathname === '/api/settings' && method === 'POST') {
+        if (!isLocalHostRequest(req)) {
+          return sendJson(res, 403, { error: 'Изменять системные настройки можно только локально на ПК' });
+        }
         const body = await readJson(req);
         if (body.ytdlp_cookies_path !== undefined) {
           const p = String(body.ytdlp_cookies_path || '').trim().slice(0, 512);
@@ -903,6 +964,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (pathname === '/api/system/install-deps' && method === 'POST') {
+        if (!isLocalHostRequest(req)) {
+          return sendJson(res, 403, { error: 'Установка компонентов доступна только локально на ПК' });
+        }
         if (process.platform !== 'win32') {
           return sendJson(res, 400, { error: 'Автоустановка через PowerShell доступна только на Windows' });
         }
@@ -1001,8 +1065,8 @@ const server = http.createServer(async (req, res) => {
 
       if (pathname === '/api/auth/pair' && method === 'POST') {
         db.prepare('DELETE FROM pair_codes WHERE expires_at < ?').run(Date.now());
-        const code = crypto.randomBytes(3).toString('hex').toUpperCase();
-        const expiresAt = Date.now() + 10 * 60 * 1000;
+        const code = crypto.randomBytes(4).toString('hex').toUpperCase();
+        const expiresAt = Date.now() + 3 * 60 * 1000;
         db.prepare('INSERT INTO pair_codes (code, user_id, expires_at) VALUES (?, ?, ?)').run(code, user.id, expiresAt);
         const lanUrls = getLanUrls();
         return sendJson(res, 200, {
@@ -1076,6 +1140,12 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (pathname === '/api/tracks/upload' && method === 'POST') {
+        if (!checkRateLimit('upload:' + clientIpKey(req), 12, 60 * 1000)) {
+          return sendJson(res, 429, { error: 'Слишком частая загрузка файлов' });
+        }
+        if (getDirSizeBytes(UPLOADS_DIR) >= MAX_TOTAL_UPLOAD_BYTES) {
+          return sendJson(res, 507, { error: 'Лимит хранилища загрузок исчерпан' });
+        }
         let meta = {};
         const metaHdr = req.headers['x-track-meta'];
         if (typeof metaHdr === 'string' && metaHdr) {
@@ -1095,11 +1165,15 @@ const server = http.createServer(async (req, res) => {
         const storedName = crypto.randomUUID() + ext;
         const targetPath = path.join(UPLOADS_DIR, storedName);
         let bytesWritten = 0;
+        let headBuf = Buffer.alloc(0);
 
         await new Promise((resolve, reject) => {
           const out = fs.createWriteStream(targetPath);
           let aborted = false;
           req.on('data', (chunk) => {
+            if (headBuf.length < 16) {
+              headBuf = Buffer.concat([headBuf, chunk.subarray(0, 16 - headBuf.length)]);
+            }
             bytesWritten += chunk.length;
             if (bytesWritten > MAX_UPLOAD_BYTES && !aborted) {
               aborted = true;
@@ -1127,6 +1201,10 @@ const server = http.createServer(async (req, res) => {
         if (bytesWritten === 0) {
           fs.rmSync(targetPath, { force: true });
           return sendJson(res, 400, { error: 'Пустой файл' });
+        }
+        if (!hasValidAudioMagic(headBuf)) {
+          fs.rmSync(targetPath, { force: true });
+          return sendJson(res, 400, { error: 'Файл не похож на поддерживаемый аудиофайл' });
         }
 
         const fallbackTitle = path.basename(String(meta.filename || 'Трек'), path.extname(String(meta.filename || '')))
@@ -1172,7 +1250,12 @@ const server = http.createServer(async (req, res) => {
       if (pathname === '/api/tracks/from-url' && method === 'POST') {
         const body = await readJson(req);
         const rawUrl = String(body.url || '').trim();
-        const meta = await resolveTrackFromUrl(rawUrl);
+        let meta;
+        try {
+          meta = await resolveTrackFromUrl(rawUrl);
+        } catch (err) {
+          return sendJson(res, 400, { error: err?.message || 'Некорректная или недоступная ссылка' });
+        }
         if (body.title) meta.title = String(body.title).trim();
         if (body.artist) meta.artist = String(body.artist).trim();
         meta.is_public = body.isPublic !== false;

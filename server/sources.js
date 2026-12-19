@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -632,6 +634,7 @@ export async function resolveTrackFromUrl(rawUrl) {
   if (!isValidMediaUrl(rawUrl)) {
     throw new Error('Поддерживаются только http/https ссылки');
   }
+  await assertPublicUrl(rawUrl);
   const u = new URL(rawUrl);
   if (/\.(mp3|m4a|ogg|oga|wav|flac|aac|webm|opus)$/i.test(u.pathname)) {
     const base = decodeURIComponent(u.pathname.split('/').pop() || 'audio').replace(/\.[^.]+$/, '');
@@ -693,24 +696,75 @@ export async function resolveTrackFromUrl(rawUrl) {
   };
 }
 
+function isPrivateIp(addr) {
+  const clean = String(addr || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean) return true;
+  if (clean.startsWith('::ffff:')) {
+    const rest = clean.slice(7);
+    if (net.isIPv4(rest)) return isPrivateIp(rest);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      return isPrivateIp(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+    }
+    return true;
+  }
+  if (net.isIPv4(clean)) {
+    const [a, b] = clean.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (/^(fc|fd|fe8|fe9|fea|feb|ff)/i.test(clean)) return true;
+    return false;
+  }
+  return false;
+}
+
 export function isSafePublicUrl(raw) {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.endsWith('.local')) return false;
-    if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return false;
-    const m172 = /^172\.(\d+)\./.exec(h);
-    if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return false;
+    if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return false;
+    if (/^(?:0x[0-9a-f]+|\d+)$/i.test(h)) return false;
+    if (net.isIP(h) && isPrivateIp(h)) return false;
     return true;
   } catch {
     return false;
   }
 }
 
+export async function assertPublicUrl(raw) {
+  if (!isSafePublicUrl(raw)) {
+    throw new Error('Запрещённый или локальный URL');
+  }
+  const u = new URL(raw);
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(h)) {
+    if (isPrivateIp(h)) throw new Error('Запрещённый или локальный IP');
+    return;
+  }
+  const addrs = await dns.lookup(h, { all: true });
+  if (!addrs.length) throw new Error('Не удалось разрешить адрес хоста');
+  for (const a of addrs) {
+    if (isPrivateIp(a.address)) {
+      throw new Error('URL указывает на внутренний IP-адрес');
+    }
+  }
+}
+
 export function getYtdlpArgsForStream(sourceUrl) {
   return [
     '-f', 'ba[protocol=https][ext=m4a]/ba[protocol=https][ext=mp3]/ba[protocol=https][vcodec=none]/ba[protocol^=http][ext=m4a]/ba[protocol^=http][ext=mp3]/ba[protocol^=http]/bestaudio/best',
+    '--max-filesize', '120M',
     '-N', '4',
     '--no-playlist',
     '--no-warnings',

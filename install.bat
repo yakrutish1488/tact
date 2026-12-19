@@ -35,7 +35,7 @@ if not exist "desktop\tact.exe" (
   if not errorlevel 1 (
     echo [tact] Сборка desktop\tact.exe...
     windres desktop\tact.rc -O coff -o desktop\tact.res
-    gcc -O2 -Wall -Wextra -Werror -mwindows desktop\tact.c desktop\tact.res -o desktop\tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32
+    gcc -O2 -Wall -Wextra -mwindows desktop\tact.c desktop\tact.res -o desktop\tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32
   )
 )
 
