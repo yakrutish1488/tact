@@ -89,7 +89,7 @@ const store = {
   expandedOpen: false,
   lyricsTrackId: null,
   searchQuery: '',
-  searchSources: { audius: true, jamendo: true, youtube: true, soundcloud: true },
+  searchSources: { audius: true, hearthis: true, archive: true, youtube: true, soundcloud: true },
   searchResults: { community: [], external: [], suggestions: [], users: [], errors: {}, tools: {} },
   searchSlowPending: false,
   searchOffsetFast: 0,
@@ -435,26 +435,148 @@ function mapStandaloneAudius(t, host) {
   return item;
 }
 
+function isDirectSource(src) {
+  return src === 'audius' || src === 'hearthis' || src === 'archive' || src === 'jamendo' || src === 'direct';
+}
+
+function mapStandaloneHearthis(t) {
+  const likes = new Set(loadLocalList('tact_local_likes').map(trackKey));
+  const item = {
+    source: 'hearthis',
+    external_id: String(t.id),
+    title: t.title || 'Untitled',
+    artist: t.user?.username || 'Unknown',
+    album: '',
+    genre: t.genre || '',
+    duration: Number.isFinite(Number(t.duration)) ? Math.round(Number(t.duration)) : 0,
+    cover_url: t.artwork_url || t.thumb || '',
+    stream_url: t.stream_url || '',
+    source_url: t.permalink_url || '',
+    is_preview: false,
+    popularity: Number(t.playback_count || t.favoritings_count) || 0,
+    is_hit: (Number(t.playback_count) || 0) >= 50000
+  };
+  item.liked = likes.has(trackKey(item));
+  return item;
+}
+
 async function loadStandaloneCharts() {
-  const host = await getStandaloneAudiusHost();
-  const r = await fetch(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=30`);
-  const j = await r.json();
-  const playable = (Array.isArray(j?.data) ? j.data : [])
-    .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
-    .map((t) => mapStandaloneAudius(t, host));
+  const [audiusRes, hearthisRes] = await Promise.allSettled([
+    (async () => {
+      const host = await getStandaloneAudiusHost();
+      const r = await fetch(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=20`);
+      const j = await r.json();
+      return (Array.isArray(j?.data) ? j.data : [])
+        .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
+        .map((t) => mapStandaloneAudius(t, host));
+    })(),
+    (async () => {
+      const r = await fetch('https://api-v2.hearthis.at/feed/?type=popular&count=15&page=1');
+      const j = await r.json();
+      return (Array.isArray(j) ? j : []).filter((t) => t && t.stream_url).map(mapStandaloneHearthis);
+    })()
+  ]);
+  const a = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
+  const h = hearthisRes.status === 'fulfilled' ? hearthisRes.value : [];
+  // Interleave both platforms so trending feels varied right away
+  const playable = [];
+  const maxLen = Math.max(a.length, h.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (a[i]) playable.push(a[i]);
+    if (h[i]) playable.push(h[i]);
+  }
   return { playable, chartHits: [] };
 }
 
-async function searchStandalone(q, limit = 20, offset = 0) {
-  const host = await getStandaloneAudiusHost();
-  const r = await fetch(`${host}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=TactPlayer&limit=${limit}&offset=${offset}&sort_method=popular`);
-  const j = await r.json();
-  const raw = Array.isArray(j?.data) ? j.data : [];
-  const items = raw
-    .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
-    .slice(0, limit)
-    .map((t) => mapStandaloneAudius(t, host));
-  return { items, hasMore: raw.length >= limit };
+async function searchStandalone(q, limit = 20, offset = 0, sources = ['audius', 'hearthis', 'archive']) {
+  const likes = new Set(loadLocalList('tact_local_likes').map(trackKey));
+  const tasks = [];
+  if (sources.includes('audius')) {
+    tasks.push((async () => {
+      const host = await getStandaloneAudiusHost();
+      const r = await fetch(`${host}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=TactPlayer&limit=${limit}&offset=${offset}&sort_method=popular`);
+      const j = await r.json();
+      const raw = Array.isArray(j?.data) ? j.data : [];
+      return {
+        more: raw.length >= limit,
+        items: raw
+          .filter((t) => t && t.is_streamable !== false && !t.is_stream_gated)
+          .slice(0, limit)
+          .map((t) => mapStandaloneAudius(t, host))
+      };
+    })());
+  }
+  if (sources.includes('hearthis')) {
+    tasks.push((async () => {
+      const count = Math.min(20, limit);
+      const page = Math.floor(offset / count) + 1;
+      const r = await fetch(`https://api-v2.hearthis.at/search?t=${encodeURIComponent(q)}&count=${count}&page=${page}`);
+      const j = await r.json();
+      const raw = Array.isArray(j) ? j : [];
+      return {
+        more: raw.length >= count,
+        items: raw.filter((t) => t && t.stream_url).slice(0, count).map(mapStandaloneHearthis)
+      };
+    })());
+  }
+  if (sources.includes('archive')) {
+    tasks.push((async () => {
+      const rows = Math.min(6, limit);
+      const page = Math.floor(offset / rows) + 1;
+      const qEsc = q.replace(/[()"]/g, ' ').trim();
+      const aq = `mediatype:audio AND format:"VBR MP3" AND (${qEsc})`;
+      const r = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(aq)}&fl[]=identifier,title,creator,downloads&rows=${rows}&page=${page}&sort[]=downloads+desc&output=json`);
+      const j = await r.json();
+      const docs = Array.isArray(j?.response?.docs) ? j.response.docs : [];
+      const resolved = await Promise.allSettled(
+        docs.map(async (d) => {
+          if (!d?.identifier) return null;
+          const mr = await fetch(`https://archive.org/metadata/${encodeURIComponent(d.identifier)}/files`);
+          const mj = await mr.json();
+          const mp3 = (Array.isArray(mj?.result) ? mj.result : []).find(
+            (f) => f && f.name && f.name.toLowerCase().endsWith('.mp3')
+          );
+          if (!mp3) return null;
+          const creator = Array.isArray(d.creator) ? d.creator.join(', ') : (d.creator || 'Archive.org');
+          const item = {
+            source: 'archive',
+            external_id: String(d.identifier),
+            title: String(d.title || d.identifier),
+            artist: String(creator),
+            album: '',
+            genre: '',
+            duration: Number.isFinite(Number(mp3.length)) ? Math.round(Number(mp3.length)) : 0,
+            cover_url: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+            stream_url: `https://archive.org/download/${encodeURIComponent(d.identifier)}/${encodeURIComponent(mp3.name)}`,
+            source_url: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+            is_preview: false,
+            popularity: Number(d.downloads) || 0
+          };
+          item.liked = likes.has(trackKey(item));
+          return item;
+        })
+      );
+      const items = resolved.filter((x) => x.status === 'fulfilled' && x.value).map((x) => x.value);
+      return { more: docs.length >= rows, items };
+    })());
+  }
+  const settled = await Promise.allSettled(tasks);
+  const items = [];
+  let hasMore = false;
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      if (res.value.more) hasMore = true;
+      items.push(...res.value.items);
+    }
+  }
+  const ql = q.toLowerCase();
+  items.sort((a, b) => {
+    const am = `${a.artist} ${a.title}`.toLowerCase().includes(ql) ? 1 : 0;
+    const bm = `${b.artist} ${b.title}`.toLowerCase().includes(ql) ? 1 : 0;
+    if (am !== bm) return bm - am;
+    return (b.popularity || 0) - (a.popularity || 0);
+  });
+  return { items, hasMore };
 }
 
 async function fetchStandaloneLyrics(track) {
@@ -761,7 +883,7 @@ let postStartTimer = 0;
 async function resolveStreamCached(track, signal = null) {
   if (track.source === 'community' && track.id) return apiUrl(`/api/tracks/${track.id}/stream`);
   const needProxy = !store.standalone && (store.eqEnabled || eqSourceReady) && track.id;
-  if (track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') {
+  if (isDirectSource(track.source)) {
     if (needProxy) return apiUrl(`/api/tracks/${track.id}/proxy`);
     if (track.stream_url) return track.stream_url;
   }
@@ -786,7 +908,7 @@ const hoverPrefetchTried = new Set();
 let hoverTimer = 0;
 function scheduleHoverPrefetch(track) {
   clearTimeout(hoverTimer);
-  if (!track || track.source === 'community' || track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') return;
+  if (!track || track.source === 'community' || isDirectSource(track.source)) return;
   const key = track.source_url || String(track.id || '');
   if (!key || hoverPrefetchTried.has(key)) return;
   hoverTimer = setTimeout(async () => {
@@ -814,7 +936,7 @@ function prefetchNextInQueue() {
         const saved = next.id ? next : await ensureTrackSaved(next);
         api(`/api/tracks/${saved.id}/warm`, { method: 'POST' }).catch(() => {});
         const key = saved.source_url || String(saved.id || '');
-        if (next.source !== 'audius' && next.source !== 'jamendo' && next.source !== 'direct' && !(key && resolvedUrlCache.has(key))) {
+        if (!isDirectSource(next.source) && !(key && resolvedUrlCache.has(key))) {
           await resolveStreamCached(saved);
         }
       } catch {}
@@ -896,7 +1018,7 @@ async function playTrack(rawTrack, queueList = null, idx = -1) {
     const qi = idx >= 0 ? idx : q.findIndex((t) => (t.id && t.id === rawTrack.id) || (t.external_id === rawTrack.external_id && t.source === rawTrack.source));
     const hasFastStream = Boolean(
       (rawTrack.source === 'community' && rawTrack.id) ||
-      ((rawTrack.source === 'audius' || rawTrack.source === 'jamendo' || rawTrack.source === 'direct') && rawTrack.stream_url)
+      (isDirectSource(rawTrack.source) && rawTrack.stream_url)
     );
     if (isControllingRemote()) {
       const track = await ensureTrackSaved(rawTrack);
@@ -972,7 +1094,7 @@ async function playTrackLocal(track, startPos = 0, autoplay = true, existingSeq 
 
   // Resolve direct streams synchronously so iOS Safari keeps the user gesture token for audio.play()
   const isDirectFast = (track.source === 'community' && track.id) ||
-    ((track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') && track.stream_url);
+    (isDirectSource(track.source) && track.stream_url);
   const needProxy = !store.standalone && (store.eqEnabled || eqSourceReady) && track.id && track.source !== 'community';
 
   let streamUrl = '';
@@ -1933,7 +2055,7 @@ async function runSearch(query, immediate = false, setInput = false) {
   if (searchAbortFast) searchAbortFast.abort();
   if (searchAbortSlow) searchAbortSlow.abort();
 
-  const fastSources = ['audius', 'jamendo'].filter((k) => store.searchSources[k]);
+  const fastSources = ['audius', 'hearthis', 'archive'].filter((k) => store.searchSources[k]);
   const slowSources = ['youtube', 'soundcloud'].filter((k) => store.searchSources[k]);
   const hasYtdlp = store.status?.tools?.ytdlp !== false;
   store.searchSlowPending = slowSources.length > 0 && hasYtdlp;
@@ -1969,7 +2091,7 @@ async function runSearch(query, immediate = false, setInput = false) {
     }
     if (store.standalone) {
       store.searchSlowPending = false;
-      searchStandalone(q, 20, 0, fastSources.length ? fastSources : ['audius', 'jamendo'])
+      searchStandalone(q, 20, 0, fastSources.length ? fastSources : ['audius', 'hearthis', 'archive'])
         .then(({ items, hasMore }) => {
           if (seq !== searchSeq || fastCtrl.signal.aborted) return;
           store.searchResults = { community: [], external: items, suggestions: [], users: [], errors: {}, tools: {} };
@@ -2050,7 +2172,7 @@ async function loadMoreSearch() {
   const q = store.searchQuery;
   if (!q || store.searchLoadingMore) return;
   const seq = searchSeq;
-  const fastSources = ['audius', 'jamendo'].filter((k) => store.searchSources[k]);
+  const fastSources = ['audius', 'hearthis', 'archive'].filter((k) => store.searchSources[k]);
   const slowSources = ['youtube', 'soundcloud'].filter((k) => store.searchSources[k]);
   const hasYtdlp = store.status?.tools?.ytdlp !== false;
   const doFast = fastSources.length > 0 && store.searchHasMoreFast;
@@ -2211,7 +2333,7 @@ function renderView() {
       <div class="page-head">
         <div>
           <h1 class="page-title">${store.standalone ? 'В тренде' : 'Главная'}</h1>
-          <div class="page-sub">${store.standalone ? 'Автономный режим (Audius / Jamendo) · подключите ПК в разделе «Устройства» для YouTube и SoundCloud' : 'Общая лента сообщества и сохранённые треки'}</div>
+          <div class="page-sub">${store.standalone ? 'Автономный режим (Audius, Hearthis, Archive.org) · подключите ПК в разделе «Устройства» для SoundCloud и YouTube' : 'Общая лента сообщества и сохранённые треки'}</div>
         </div>
         <button class="btn ghost sm" id="btnHomeUpload">${store.standalone ? 'Подключить ПК' : 'Загрузить трек'}</button>
       </div>
@@ -2335,17 +2457,17 @@ function renderView() {
       <div class="page-head">
         <div>
           <h1 class="page-title">${store.searchQuery ? `Поиск: ${esc(store.searchQuery)}` : 'Поиск и хиты'}</h1>
-          <div class="page-sub">${store.standalone ? 'Поиск полных треков на Audius' : 'Быстрая выдача Audius + догрузка SoundCloud/YouTube'}</div>
+          <div class="page-sub">${store.standalone ? 'Поиск полных треков: Audius, Hearthis.at, Archive.org' : 'Быстрая выдача Audius / Hearthis / Archive + догрузка SoundCloud / YouTube'}</div>
         </div>
       </div>
       <div class="toolbar" style="margin-top:-6px">
-        ${(store.standalone ? ['audius'] : ['audius', 'jamendo', 'soundcloud', 'youtube']).map((key) =>
+        ${(store.standalone ? ['audius', 'hearthis', 'archive'] : ['audius', 'hearthis', 'archive', 'soundcloud', 'youtube']).map((key) =>
           `<button class="chip-btn ${s[key] ? 'active' : ''}" data-src="${key}">${key}</button>`
         ).join('')}
       </div>
       ${store.standalone ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
-        <span class="small-text muted">Автономный режим: Audius + тексты LRCLIB. Для SoundCloud / YouTube подключите ПК-сервер.</span>
+        <span class="small-text muted">Автономный режим: Audius, Hearthis.at и Archive.org + тексты LRCLIB. Для SoundCloud / YouTube подключите ПК-сервер.</span>
         <button class="btn ghost sm" id="btnGoDevices">Подключить ПК</button>
       </div>` : (!hasYtdlp ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
@@ -2560,7 +2682,7 @@ function renderView() {
       </div>
       <div class="panel" style="margin-top:14px">
         <h3>Сервер (ПК / VPS)</h3>
-        <div class="muted small-text" style="margin-bottom:8px">${store.standalone ? 'Сейчас включён автономный режим (Audius / Jamendo без ПК). Вставьте адрес ПК или ссылку с кодом подключения.' : (store.serverUrl ? `Подключено к ${esc(store.serverUrl)}` : 'Подключено к текущему серверу.')}</div>
+        <div class="muted small-text" style="margin-bottom:8px">${store.standalone ? 'Сейчас включён автономный режим (Audius, Hearthis.at, Archive.org без ПК). Вставьте адрес ПК или ссылку с кодом подключения для SoundCloud и YouTube.' : (store.serverUrl ? `Подключено к ${esc(store.serverUrl)}` : 'Подключено к текущему серверу.')}</div>
         <form class="toolbar" style="margin-bottom:0;flex-wrap:wrap" id="serverConnectForm">
           <input class="input grow" id="serverUrlInput" value="${esc(store.serverUrl)}" placeholder="http://192.168.1.10:4321 или ссылка ?pair=КОД">
           <button class="btn sm" type="submit">Подключиться</button>

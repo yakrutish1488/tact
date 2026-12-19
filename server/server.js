@@ -625,7 +625,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, version: '2026-12-19.18', uptime: Math.round(process.uptime()) });
+      return sendJson(res, 200, { ok: true, version: '2026-12-19.19', uptime: Math.round(process.uptime()) });
     }
 
     if (pathname === '/api/media-key' && method === 'POST') {
@@ -1296,7 +1296,7 @@ const server = http.createServer(async (req, res) => {
 
       if (pathname === '/api/search' && method === 'GET') {
         const q = (urlObj.searchParams.get('q') || '').trim();
-        const sourcesParam = urlObj.searchParams.get('sources') || 'audius,jamendo,youtube,soundcloud';
+        const sourcesParam = urlObj.searchParams.get('sources') || 'audius,hearthis,archive,youtube,soundcloud';
         const sources = sourcesParam.split(',').map((s) => s.trim()).filter((s) => s && s !== 'itunes');
         const limit = Math.max(1, Math.min(30, Math.floor(Number(urlObj.searchParams.get('limit') || 20))));
         const offset = Math.max(0, Math.min(200, Math.floor(Number(urlObj.searchParams.get('offset') || 0))));

@@ -256,6 +256,69 @@ async function searchAudius(query, limit, offset, signal) {
     .map((t) => mapAudiusTrack(t, host));
 }
 
+function mapHearthisTrack(t) {
+  return {
+    source: 'hearthis',
+    external_id: String(t.id),
+    title: t.title || 'Untitled',
+    artist: t.user?.username || 'Unknown',
+    album: '',
+    genre: t.genre || '',
+    duration: Number.isFinite(Number(t.duration)) ? Math.round(Number(t.duration)) : 0,
+    cover_url: t.artwork_url || t.thumb || '',
+    stream_url: t.stream_url || '',
+    source_url: t.permalink_url || '',
+    is_preview: false,
+    popularity: Number(t.playback_count || t.favoritings_count) || 0
+  };
+}
+
+async function searchHearthis(query, limit, offset, signal) {
+  const count = Math.min(20, Math.max(1, limit));
+  const page = Math.floor(offset / count) + 1;
+  const url = `https://api-v2.hearthis.at/search?t=${encodeURIComponent(query)}&count=${count}&page=${page}`;
+  const data = await fetchJson(url, 3200, signal);
+  const items = Array.isArray(data) ? data : [];
+  return items.filter((t) => t && t.stream_url).slice(0, count).map(mapHearthisTrack);
+}
+
+async function searchArchive(query, limit, offset, signal) {
+  const rows = Math.min(8, Math.max(1, limit));
+  const page = Math.floor(offset / rows) + 1;
+  const qEsc = query.replace(/[()"]/g, ' ').trim();
+  const aq = `mediatype:audio AND format:"VBR MP3" AND (${qEsc})`;
+  const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(aq)}&fl[]=identifier,title,creator,downloads&rows=${rows}&page=${page}&sort[]=downloads+desc&output=json`;
+  const data = await fetchJson(url, 3500, signal);
+  const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+  const resolved = await Promise.allSettled(
+    docs.map(async (d) => {
+      if (!d?.identifier) return null;
+      const meta = await fetchJson(`https://archive.org/metadata/${encodeURIComponent(d.identifier)}/files`, 2600, signal);
+      const mp3 = (Array.isArray(meta?.result) ? meta.result : []).find(
+        (f) => f && f.name && f.name.toLowerCase().endsWith('.mp3')
+      );
+      if (!mp3) return null;
+      const creator = Array.isArray(d.creator) ? d.creator.join(', ') : (d.creator || 'Archive.org');
+      const dur = Number.isFinite(Number(mp3.length)) ? Math.round(Number(mp3.length)) : 0;
+      return {
+        source: 'archive',
+        external_id: String(d.identifier),
+        title: String(d.title || d.identifier),
+        artist: String(creator),
+        album: '',
+        genre: '',
+        duration: dur,
+        cover_url: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+        stream_url: `https://archive.org/download/${encodeURIComponent(d.identifier)}/${encodeURIComponent(mp3.name)}`,
+        source_url: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+        is_preview: false,
+        popularity: Number(d.downloads) || 0
+      };
+    })
+  );
+  return resolved.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
+}
+
 async function searchJamendo(query, limit, offset, signal) {
   const params = new URLSearchParams({
     client_id: JAMENDO_CLIENT_ID,
@@ -408,17 +471,25 @@ export async function getTrendingCharts() {
   if (chartCache.data && Date.now() - chartCache.at < 10 * 60 * 1000) {
     return chartCache.data;
   }
-  const [audiusRes, deezerRes] = await Promise.allSettled([
+  const [audiusRes, hearthisRes, deezerRes] = await Promise.allSettled([
     (async () => {
       const host = await getAudiusHost();
       const data = await fetchJson(`${host}/v1/tracks/trending?app_name=TactPlayer&limit=12`, 4500);
       const list = Array.isArray(data?.data) ? data.data : [];
       return list.filter((t) => t && t.is_streamable !== false && !t.is_stream_gated).map((t) => ({ ...mapAudiusTrack(t, host), is_hit: true }));
     })(),
+    (async () => {
+      const data = await fetchJson('https://api-v2.hearthis.at/feed/?type=popular&count=12&page=1', 4000);
+      const list = Array.isArray(data) ? data : [];
+      return list.filter((t) => t && t.stream_url).map((t) => ({ ...mapHearthisTrack(t), is_hit: true }));
+    })(),
     fetchJson('https://api.deezer.com/chart/0/tracks?limit=15', 4000)
   ]);
 
-  const playable = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
+  const playable = [
+    ...(audiusRes.status === 'fulfilled' ? audiusRes.value : []),
+    ...(hearthisRes.status === 'fulfilled' ? hearthisRes.value : [])
+  ];
   const rawHits = deezerRes.status === 'fulfilled' && Array.isArray(deezerRes.value?.data)
     ? deezerRes.value.data
     : [];
@@ -436,7 +507,7 @@ export async function getTrendingCharts() {
   return data;
 }
 
-export async function searchExternal(query, sources = ['audius', 'jamendo', 'youtube', 'soundcloud'], limit = 20, signal = null, offset = 0) {
+export async function searchExternal(query, sources = ['audius', 'hearthis', 'archive', 'youtube', 'soundcloud'], limit = 20, signal = null, offset = 0) {
   const q = query.trim();
   const tools = await detectTools();
   const safeOffset = Math.max(0, Math.min(200, Math.floor(Number(offset) || 0)));
@@ -456,6 +527,14 @@ export async function searchExternal(query, sources = ['audius', 'jamendo', 'you
   if (sortedSources.includes('audius')) {
     labels.push('audius');
     tasks.push(searchAudius(q, safeLimit, safeOffset, signal));
+  }
+  if (sortedSources.includes('hearthis')) {
+    labels.push('hearthis');
+    tasks.push(searchHearthis(q, safeLimit, safeOffset, signal));
+  }
+  if (sortedSources.includes('archive')) {
+    labels.push('archive');
+    tasks.push(searchArchive(q, safeLimit, safeOffset, signal));
   }
   if (JAMENDO_CLIENT_ID && sortedSources.includes('jamendo')) {
     labels.push('jamendo');
@@ -487,7 +566,9 @@ export async function searchExternal(query, sources = ['audius', 'jamendo', 'you
       sourceCounts[src] = res.value.length;
       if (src === 'youtube' || src === 'soundcloud') {
         if (res.value.length >= ytCap && safeOffset + ytCap < 100) hasMore = true;
-      } else if (res.value.length >= safeLimit) {
+      } else if (src === 'archive') {
+        if (res.value.length >= Math.min(safeLimit, 6)) hasMore = true;
+      } else if (res.value.length >= Math.min(safeLimit, 20)) {
         hasMore = true;
       }
       items.push(...res.value);
@@ -617,8 +698,8 @@ export async function downloadToCache(track, cacheDir, extHint = '') {
   const existing = findCachedTrackFile(cacheDir, track.id);
   if (existing) return existing;
 
-  // For direct HTTP sources (audius/jamendo/direct), download directly via fetch
-  if (track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') {
+  // For direct HTTP sources (audius/hearthis/archive/jamendo/direct), download directly via fetch
+  if (track.source === 'audius' || track.source === 'hearthis' || track.source === 'archive' || track.source === 'jamendo' || track.source === 'direct') {
     if (!track.stream_url || !isSafePublicUrl(track.stream_url)) return null;
     const ext = /\.(m4a|mp3|ogg|opus|wav|flac|webm)$/i.test(track.stream_url)
       ? path.extname(new URL(track.stream_url).pathname).toLowerCase()
@@ -694,7 +775,7 @@ export async function getYtdlpPath() {
 export async function resolveStreamInfo(track, signal = null) {
   if (!track) return null;
   if (track.source === 'community') return { url: `/api/tracks/${track.id}/stream`, headers: {}, local: true, isHls: false };
-  if (track.source === 'audius' || track.source === 'jamendo' || track.source === 'direct') {
+  if (track.source === 'audius' || track.source === 'hearthis' || track.source === 'archive' || track.source === 'jamendo' || track.source === 'direct') {
     return { url: track.stream_url, headers: {}, local: false, isHls: false };
   }
   const key = track.source_url || track.stream_url;
