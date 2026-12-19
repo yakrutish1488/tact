@@ -1,0 +1,15 @@
+{
+  "name": "tact-music-player",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight minimalist music player for Windows, iOS and Android",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js",
+    "build:win": "windres desktop/tact.rc -O coff -o desktop/tact.res && gcc -O2 -Wall -Wextra -Werror -mwindows desktop/tact.c desktop/tact.res -o desktop/tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32",
+    "test": "node server/smoke-test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

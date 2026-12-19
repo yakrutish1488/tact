@@ -1,0 +1,11 @@
+node_modules/
+data/
+dist/
+desktop/tact.exe
+desktop/tact-new.exe
+desktop/tact.res
+*.log
+.DS_Store
+mobile/android/
+mobile/ios/
+mobile/node_modules/

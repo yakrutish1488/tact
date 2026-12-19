@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#070809">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="tact">
+  <title>tact</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css?v=17">
+</head>
+<body>
+  <div class="boot-splash" id="bootSplash" aria-live="polite">
+    <img src="./icon.svg" alt="tact" width="44" height="44">
+    <div class="boot-title">tact</div>
+    <div class="boot-bar"><div class="boot-fill" id="bootFill"></div></div>
+    <div class="boot-text" id="bootText">Запуск...</div>
+  </div>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="brand-btn" id="btnBrandHome" title="tact">
+          <img src="./icon.svg" alt="" width="26" height="26">
+        </button>
+        <button class="circle-btn" id="btnTopHome" data-view="home" title="Главная">
+          <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+        </button>
+        <form class="top-search" id="topSearchForm" role="search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+          <input id="topSearchInput" placeholder="Что хочешь включить?" autocomplete="off" aria-label="Поиск">
+          <button type="button" class="top-search-clear hidden" id="btnTopClear" title="Очистить">&times;</button>
+        </form>
+      </div>
+      <div class="topbar-right">
+        <button class="icon-btn top-icon" id="btnTopUpload" title="Загрузить свой трек">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+        </button>
+        <button class="icon-btn top-icon" id="btnTopDevices" title="Устройства (Connect)">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 18h5"/><rect x="17" y="9" width="5" height="11" rx="1.5"/></svg>
+          <span class="mini-badge hidden" id="deviceCount">1</span>
+        </button>
+        <button class="icon-btn top-icon" id="btnTopFriends" title="Друзья и совместное прослушивание">
+          <svg viewBox="0 0 24 24"><path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 20v-2a3.5 3.5 0 0 0-2.6-3.4M16.5 3.6a3.5 3.5 0 0 1 0 6.8"/></svg>
+          <span class="mini-badge hidden" id="friendBadge">0</span>
+        </button>
+        <div class="account-wrap">
+          <button class="avatar-btn" id="btnAccountMenu" title="Аккаунт"></button>
+          <div class="account-menu hidden" id="accountMenu"></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="panel-card sidebar" aria-label="Моя медиатека">
+        <div class="lib-head">
+          <span class="lib-title">Моя медиатека</span>
+          <button class="pill-create" id="btnNewPlaylist">+ Создать</button>
+        </div>
+        <div class="lib-chips">
+          <button class="chip-btn" id="chipLibPlaylists">Плейлисты</button>
+          <button class="chip-btn" data-view="history">История</button>
+          <button class="chip-btn" data-view="upload">Загрузить</button>
+        </div>
+        <div class="lib-list" id="sidebarLibrary"></div>
+      </aside>
+
+      <main class="panel-card center-pane" id="centerPane">
+        <div class="status-banner hidden" id="jamBanner">
+          <span id="jamBannerText"></span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="text-btn" id="btnCopyJam">Копировать код</button>
+            <button class="text-btn" id="btnLeaveJam">Выйти</button>
+          </div>
+        </div>
+        <div class="status-banner hidden" id="remoteBanner">
+          <span id="remoteBannerText">Играет на другом устройстве</span>
+          <button class="text-btn" id="btnTakeHere">Слушать здесь</button>
+        </div>
+        <div class="content" id="content"></div>
+      </main>
+
+      <aside class="panel-card right-pane" id="rightPane" aria-label="Сейчас играет">
+        <div class="right-head">
+          <span class="right-head-title" id="rightSource">Сейчас играет</span>
+          <button class="icon-btn sm" id="btnCloseRight" title="Скрыть панель">&times;</button>
+        </div>
+        <div class="right-scroll">
+          <button class="cover right-cover cover-trigger" id="rightCover" type="button" title="Открыть полный плеер"></button>
+          <div class="right-meta-row">
+            <div class="right-meta">
+              <div class="right-track-title" id="rightTitle">Ничего не выбрано</div>
+              <div class="right-track-artist" id="rightArtist">tact</div>
+            </div>
+            <button class="icon-btn sm" id="btnRightLike" title="В любимые">
+              <svg viewBox="0 0 24 24"><path d="M12 20.3l-1.4-1.3C5.4 14.4 2 11.3 2 7.5 2 4.4 4.4 2 7.5 2c1.7 0 3.4.8 4.5 2.1C13.1 2.8 14.8 2 16.5 2 19.6 2 22 4.4 22 7.5c0 3.8-3.4 6.9-8.6 11.5L12 20.3z"/></svg>
+            </button>
+          </div>
+
+          <div class="preview-card" id="lyricsPreviewCard">
+            <div class="preview-head">
+              <span>Предпросмотр текста</span>
+              <button class="text-btn" id="btnExpandLyrics">Открыть</button>
+            </div>
+            <div class="preview-body" id="lyricsPreviewBody">
+              <span class="muted small-text">Выберите трек для отображения текста</span>
+            </div>
+            <div class="preview-actions">
+              <button class="chip-btn" id="btnGenLyrics">Из субтитров</button>
+              <button class="chip-btn" id="btnImportLyrics">Импорт</button>
+              <button class="chip-btn" id="btnEditLyrics">Правка</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="player-bar">
+      <div class="player-left" id="playerTrackTap" title="Открыть полный плеер">
+        <button class="cover small cover-trigger" id="playerCover" type="button" aria-label="Открыть полный плеер"></button>
+        <div class="player-meta">
+          <div class="player-title" id="playerTitle">Ничего не выбрано</div>
+          <div class="player-artist" id="playerArtist">tact</div>
+        </div>
+        <button class="icon-btn sm player-like" id="btnLikeCurrent" title="В любимые">
+          <svg viewBox="0 0 24 24"><path d="M12 20.3l-1.4-1.3C5.4 14.4 2 11.3 2 7.5 2 4.4 4.4 2 7.5 2c1.7 0 3.4.8 4.5 2.1C13.1 2.8 14.8 2 16.5 2 19.6 2 22 4.4 22 7.5c0 3.8-3.4 6.9-8.6 11.5L12 20.3z"/></svg>
+        </button>
+      </div>
+
+      <div class="player-center">
+        <div class="transport">
+          <button class="icon-btn sm" id="btnShuffle" title="Перемешивать">
+            <svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+          </button>
+          <button class="icon-btn" id="btnPrev" title="Предыдущий">
+            <svg viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6V6z"/></svg>
+          </button>
+          <button class="play-btn" id="btnPlay" title="Воспроизведение / Пауза">
+            <svg id="iconPlay" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7V5z"/></svg>
+          </button>
+          <button class="icon-btn" id="btnNext" title="Следующий">
+            <svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6V6z"/></svg>
+          </button>
+          <button class="icon-btn sm" id="btnRepeat" title="Повтор">
+            <svg viewBox="0 0 24 24"><path d="M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          </button>
+        </div>
+        <div class="seek-row">
+          <span class="time" id="timeCur">0:00</span>
+          <input type="range" class="slider seek" id="seekBar" min="0" max="1000" value="0" aria-label="Позиция">
+          <span class="time" id="timeDur">0:00</span>
+        </div>
+      </div>
+
+      <div class="player-right">
+        <button class="icon-btn sm" id="btnLyrics" title="Полноэкранный плеер и текст">
+          <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
+        </button>
+        <button class="icon-btn sm active" id="btnToggleRight" title="Панель справа">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+        </button>
+        <button class="icon-btn sm" id="btnDevicesQuick" title="Устройства (Connect)">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 18h5"/><rect x="17" y="9" width="5" height="11" rx="1.5"/></svg>
+        </button>
+        <div class="vol-wrap" id="volWrap">
+          <button class="icon-btn sm" id="btnMute" title="Громкость / Без звука (колёсико регулирует)">
+            <svg id="iconVol" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+          </button>
+          <input type="range" class="slider vol" id="volBar" min="0" max="100" value="85" aria-label="Громкость">
+          <span class="vol-pct" id="volPct">85%</span>
+        </div>
+        <button class="icon-btn sm" id="btnExpandIcon" title="Развернуть плеер">
+          <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        </button>
+      </div>
+    </footer>
+
+    <nav class="mobile-tabs" aria-label="Мобильная навигация">
+      <button class="tab-btn active" data-view="home">Главная</button>
+      <button class="tab-btn" data-view="search">Поиск</button>
+      <button class="tab-btn" data-view="library">Медиатека</button>
+      <button class="tab-btn" data-view="friends">Друзья</button>
+    </nav>
+  </div>
+
+  <div class="expanded hidden" id="expandedPlayer" role="dialog" aria-label="Полноэкранный плеер">
+    <div class="expanded-backdrop" id="expandedBackdrop" aria-hidden="true"></div>
+    <div class="expanded-scrim" aria-hidden="true"></div>
+    <div class="expanded-shell">
+      <header class="expanded-top">
+        <div class="expanded-top-left">
+          <img src="./icon.svg" alt="" width="20" height="20">
+          <span class="expanded-source" id="expSource">tact</span>
+        </div>
+        <button class="icon-btn expanded-close" id="btnCloseExpanded" title="Свернуть (Esc)">
+          <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+      </header>
+
+      <div class="expanded-stage">
+        <section class="expanded-lyrics-col" aria-label="Текст песни">
+          <div class="expanded-lyrics-head">
+            <span class="expanded-lyrics-label">Текст</span>
+            <span class="lyrics-meta" id="expLyricsMeta"></span>
+            <div class="expanded-lyrics-tools">
+              <button class="chip-btn" id="btnExpGenLyrics">Из субтитров</button>
+              <button class="chip-btn" id="btnExpImportLyrics">Импорт</button>
+              <button class="chip-btn" id="btnExpEditLyrics">Правка</button>
+            </div>
+          </div>
+          <div class="expanded-lyrics-body" id="expLyricsBody"></div>
+          <div class="lyrics-editor hidden" id="expLyricsEditor">
+            <textarea id="expLyricsTextarea" placeholder="Вставьте текст, .lrc, .srt или .vtt субтитры"></textarea>
+            <div class="lyrics-editor-foot">
+              <button class="btn ghost" id="btnExpCancelLyrics">Отмена</button>
+              <button class="btn" id="btnExpSaveLyrics">Сохранить</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="expanded-track-col">
+          <div class="cover expanded-cover" id="expCover"></div>
+          <div class="expanded-meta">
+            <div class="expanded-title" id="expTitle">Ничего не выбрано</div>
+            <div class="expanded-artist" id="expArtist"></div>
+          </div>
+          <div class="expanded-quick-actions">
+            <button class="icon-btn" id="btnExpLike" title="В любимые">
+              <svg viewBox="0 0 24 24"><path d="M12 20.3l-1.4-1.3C5.4 14.4 2 11.3 2 7.5 2 4.4 4.4 2 7.5 2c1.7 0 3.4.8 4.5 2.1C13.1 2.8 14.8 2 16.5 2 19.6 2 22 4.4 22 7.5c0 3.8-3.4 6.9-8.6 11.5L12 20.3z"/></svg>
+            </button>
+            <button class="chip-btn" id="btnExpAddPl">+ В плейлист</button>
+            <button class="chip-btn" id="btnExpEq">EQ</button>
+          </div>
+        </section>
+      </div>
+
+      <footer class="expanded-controls">
+        <div class="seek-row wide">
+          <span class="time" id="expCur">0:00</span>
+          <input type="range" class="slider seek" id="expSeek" min="0" max="1000" value="0" aria-label="Позиция">
+          <span class="time" id="expDur">0:00</span>
+        </div>
+        <div class="expanded-transport-row">
+          <div class="expanded-ctrl-side left">
+            <span class="muted small-text" id="expDeviceLabel"></span>
+          </div>
+          <div class="transport large">
+            <button class="icon-btn" id="btnExpShuffle" title="Перемешивать"><svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button>
+            <button class="icon-btn" id="btnExpPrev" title="Предыдущий"><svg viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6V6z"/></svg></button>
+            <button class="play-btn large" id="btnExpPlay" title="Воспроизведение / Пауза"><svg id="iconExpPlay" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7V5z"/></svg></button>
+            <button class="icon-btn" id="btnExpNext" title="Следующий"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6V6z"/></svg></button>
+            <button class="icon-btn" id="btnExpRepeat" title="Повтор"><svg viewBox="0 0 24 24"><path d="M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
+          </div>
+          <div class="expanded-ctrl-side right">
+            <button class="icon-btn sm" id="btnExpDevices" title="Устройства (Connect)">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 18h5"/><rect x="17" y="9" width="5" height="11" rx="1.5"/></svg>
+            </button>
+            <div class="vol-wrap" id="expVolWrap">
+              <button class="icon-btn sm" id="btnExpMute" title="Громкость / Без звука">
+                <svg id="iconExpVol" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+              </button>
+              <input type="range" class="slider vol" id="expVol" min="0" max="100" value="85" aria-label="Громкость">
+            </div>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <input type="file" id="lyricsFileInput" accept=".lrc,.srt,.vtt,.txt" hidden>
+  <input type="file" id="playlistCoverInput" accept="image/png,image/jpeg,image/webp" hidden>
+  <input type="file" id="avatarFileInput" accept="image/png,image/jpeg,image/webp" hidden>
+
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal" id="modalBox"></div>
+  </div>
+
+  <div class="ctx-menu hidden" id="ctxMenu" role="menu"></div>
+  <div class="toast hidden" id="toast" title="Нажмите, чтобы скрыть"></div>
+  <audio id="audio" preload="metadata" playsinline></audio>
+  <audio id="audioFade" preload="none" playsinline></audio>
+  <script type="module" src="./app.js?v=17"></script>
+</body>
+</html>

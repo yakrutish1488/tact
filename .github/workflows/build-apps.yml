@@ -1,0 +1,139 @@
+name: Build Apps
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build Android APK
+        working-directory: mobile
+        run: |
+          npm install
+          npx cap add android
+          node - <<'EOF'
+          const fs = require('fs');
+          const p = 'android/app/src/main/AndroidManifest.xml';
+          let xml = fs.readFileSync(p, 'utf8');
+          if (!xml.includes('usesCleartextTraffic')) {
+            xml = xml.replace('<application', '<application android:usesCleartextTraffic="true"');
+          }
+          if (!xml.includes('WAKE_LOCK')) {
+            xml = xml.replace('</manifest>', '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n</manifest>');
+          }
+          fs.writeFileSync(p, xml);
+          EOF
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../../tact-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tact-android
+          path: tact-android.apk
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build unsigned iOS IPA
+        working-directory: mobile
+        run: |
+          npm install
+          npx cap add ios
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null || true
+          npx cap sync ios
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" build
+          else
+            xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" build
+          fi
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/App.app Payload/App.app
+          zip -qry ../tact-ios-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tact-ios-unsigned
+          path: tact-ios-unsigned.ipa
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
+
+      - name: Build tact.exe and package Windows release
+        shell: msys2 {0}
+        run: |
+          windres desktop/tact.rc -O coff -o desktop/tact.res
+          gcc -O2 -Wall -Wextra -Werror -mwindows desktop/tact.c desktop/tact.res -o desktop/tact.exe -lole32 -luuid -lshell32 -luser32 -lgdi32 -ldwmapi -lws2_32
+
+      - name: Zip tact-windows.zip
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $stage = Join-Path $env:RUNNER_TEMP 'tact-win-stage'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item install.bat, install.ps1, package.json, README.md, .gitignore -Destination $stage
+          New-Item -ItemType Directory -Path (Join-Path $stage 'desktop') | Out-Null
+          Copy-Item desktop/tact.exe, desktop/tact.ico, desktop/tact.c, desktop/tact.rc -Destination (Join-Path $stage 'desktop')
+          Copy-Item -Recurse server, web, mobile -Destination $stage
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, (Join-Path $PWD 'tact-windows.zip'), [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tact-windows
+          path: tact-windows.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, ios, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/tact-windows.zip
+            artifacts/tact-android.apk
+            artifacts/tact-ios-unsigned.ipa
+          generate_release_notes: true

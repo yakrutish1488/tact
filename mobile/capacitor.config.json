@@ -1,0 +1,18 @@
+{
+  "appId": "app.tact.player",
+  "appName": "tact",
+  "webDir": "../web",
+  "server": {
+    "androidScheme": "http",
+    "iosScheme": "capacitor",
+    "cleartext": true
+  },
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#0d0e10"
+  },
+  "android": {
+    "backgroundColor": "#0d0e10",
+    "allowMixedContent": true
+  }
+}
