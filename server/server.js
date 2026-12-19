@@ -195,12 +195,16 @@ function setSetting(key, value) {
   db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(key, String(value || ''));
 }
 
+const DEFAULT_DISCORD_CLIENT_ID = '1583956530020098181';
+const isDiscordEnabled = () => getSetting('discord_enabled') !== '0';
+const getDiscordClientId = () => getSetting('discord_client_id') || process.env.DISCORD_CLIENT_ID || DEFAULT_DISCORD_CLIENT_ID;
+
 let geniusToken = process.env.GENIUS_ACCESS_TOKEN || getSetting('genius_token');
 setYtdlpCookiesPath(getSetting('ytdlp_cookies_path'));
 const discordRpc = createDiscordRpc();
 discordRpc.configure({
-  enabled: getSetting('discord_enabled') === '1',
-  clientId: getSetting('discord_client_id') || process.env.DISCORD_CLIENT_ID || ''
+  enabled: isDiscordEnabled(),
+  clientId: getDiscordClientId()
 });
 
 function hashPassword(password) {
@@ -625,7 +629,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, version: '2026-12-19.19', uptime: Math.round(process.uptime()) });
+      return sendJson(res, 200, { ok: true, version: '2026-12-19.20', uptime: Math.round(process.uptime()) });
     }
 
     if (pathname === '/api/media-key' && method === 'POST') {
@@ -861,8 +865,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           ytdlp_cookies_path: getSetting('ytdlp_cookies_path'),
           has_genius_token: Boolean(geniusToken),
-          discord_enabled: getSetting('discord_enabled') === '1',
-          discord_client_id: getSetting('discord_client_id') || process.env.DISCORD_CLIENT_ID || '',
+          discord_enabled: isDiscordEnabled(),
+          discord_client_id: getDiscordClientId(),
           discord_status: discordRpc.status()
         });
       }
@@ -880,10 +884,10 @@ const server = http.createServer(async (req, res) => {
           geniusToken = t || process.env.GENIUS_ACCESS_TOKEN || '';
         }
         if (body.discord_enabled !== undefined || body.discord_client_id !== undefined) {
-          const en = body.discord_enabled !== undefined ? Boolean(body.discord_enabled) : (getSetting('discord_enabled') === '1');
+          const en = body.discord_enabled !== undefined ? Boolean(body.discord_enabled) : isDiscordEnabled();
           const cid = body.discord_client_id !== undefined
-            ? String(body.discord_client_id || '').replace(/[^0-9]/g, '').slice(0, 32)
-            : (getSetting('discord_client_id') || process.env.DISCORD_CLIENT_ID || '');
+            ? (String(body.discord_client_id || '').replace(/[^0-9]/g, '').slice(0, 32) || DEFAULT_DISCORD_CLIENT_ID)
+            : getDiscordClientId();
           setSetting('discord_enabled', en ? '1' : '0');
           setSetting('discord_client_id', cid);
           discordRpc.configure({ enabled: en, clientId: cid });
@@ -892,8 +896,8 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           ytdlp_cookies_path: getSetting('ytdlp_cookies_path'),
           has_genius_token: Boolean(geniusToken),
-          discord_enabled: getSetting('discord_enabled') === '1',
-          discord_client_id: getSetting('discord_client_id') || '',
+          discord_enabled: isDiscordEnabled(),
+          discord_client_id: getDiscordClientId(),
           discord_status: discordRpc.status()
         });
       }
@@ -905,10 +909,10 @@ const server = http.createServer(async (req, res) => {
         const body = await readJson(req);
         const cmds = [];
         if (body.ytdlp !== false) {
-          cmds.push('winget install --id yt-dlp.yt-dlp -e --accept-source-agreements --accept-package-agreements');
+          cmds.push('winget install --id yt-dlp.yt-dlp --source winget -e --accept-source-agreements --accept-package-agreements');
         }
         if (body.ffmpeg !== false) {
-          cmds.push('winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements');
+          cmds.push('winget install --id Gyan.FFmpeg --source winget -e --accept-source-agreements --accept-package-agreements');
         }
         if (body.whisper) {
           cmds.push('python -m pip install --upgrade faster-whisper');

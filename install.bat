@@ -15,19 +15,19 @@ if errorlevel 1 (
 where node >nul 2>&1
 if errorlevel 1 (
   echo [tact] Установка Node.js LTS...
-  winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+  winget install --id OpenJS.NodeJS.LTS --source winget -e --accept-source-agreements --accept-package-agreements
 )
 
 where yt-dlp >nul 2>&1
 if errorlevel 1 (
   echo [tact] Установка yt-dlp (SoundCloud, YouTube, субтитры)...
-  winget install --id yt-dlp.yt-dlp -e --accept-source-agreements --accept-package-agreements
+  winget install --id yt-dlp.yt-dlp --source winget -e --accept-source-agreements --accept-package-agreements
 )
 
 where ffmpeg >nul 2>&1
 if errorlevel 1 (
   echo [tact] Установка FFmpeg...
-  winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
+  winget install --id Gyan.FFmpeg --source winget -e --accept-source-agreements --accept-package-agreements
 )
 
 if not exist "desktop\tact.exe" (

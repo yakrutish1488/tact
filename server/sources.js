@@ -106,6 +106,37 @@ function ffmpegArgs() {
   return [];
 }
 
+function findAllPythonExecutables() {
+  const found = [];
+  const seen = new Set();
+  const add = (p) => {
+    if (!p) return;
+    const norm = path.normalize(p);
+    const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
+    if (seen.has(key) || !fs.existsSync(norm)) return;
+    seen.add(key);
+    found.push(norm);
+  };
+
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    // Prefer standard CPython installs (e.g. Python311/312) where faster-whisper wheels live
+    const pyRoot = path.join(process.env.LOCALAPPDATA, 'Programs', 'Python');
+    try {
+      const dirs = fs.readdirSync(pyRoot).filter((d) => /^Python3\d+/i.test(d)).sort().reverse();
+      for (const d of dirs) add(path.join(pyRoot, d, 'python.exe'));
+    } catch {}
+    add(path.join(process.env.LOCALAPPDATA, 'Python', 'bin', 'python.exe'));
+  }
+
+  const names = process.platform === 'win32' ? ['python.exe', 'python3.exe'] : ['python3', 'python'];
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    if (process.platform === 'win32' && /windowsapps/i.test(dir)) continue;
+    for (const name of names) add(path.join(dir, name));
+  }
+  return found;
+}
+
 export async function detectTools(force = false) {
   if (!force && Date.now() - toolCache.checkedAt < 60000) {
     return toolCache;
@@ -113,14 +144,17 @@ export async function detectTools(force = false) {
   const ytdlp = findExecutable(['yt-dlp']);
   const ffmpeg = findExecutable(['ffmpeg']);
   const whisperCmd = findExecutable(['whisper', 'whisper-cli']);
-  const python = findExecutable(['python', 'python3']);
+  const pythons = findAllPythonExecutables();
+  let python = pythons[0] || null;
   let fasterWhisper = false;
-  if (python && !whisperCmd) {
-    try {
-      await execFileAsync(python, ['-c', 'import faster_whisper'], { timeout: 4000, windowsHide: true });
-      fasterWhisper = true;
-    } catch {
-      fasterWhisper = false;
+  if (!whisperCmd) {
+    for (const py of pythons) {
+      try {
+        await execFileAsync(py, ['-c', 'import faster_whisper'], { timeout: 5000, windowsHide: true });
+        python = py;
+        fasterWhisper = true;
+        break;
+      } catch {}
     }
   }
   toolCache = {

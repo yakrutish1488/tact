@@ -560,6 +560,9 @@ async function searchStandalone(q, limit = 20, offset = 0, sources = ['audius', 
       return { more: docs.length >= rows, items };
     })());
   }
+  if (sources.includes('youtube')) {
+    tasks.push(searchStandaloneYoutube(q, Math.min(10, limit), offset));
+  }
   const settled = await Promise.allSettled(tasks);
   const items = [];
   let hasMore = false;
@@ -577,6 +580,101 @@ async function searchStandalone(q, limit = 20, offset = 0, sources = ['audius', 
     return (b.popularity || 0) - (a.popularity || 0);
   });
   return { items, hasMore };
+}
+
+let standaloneInvidiousHost = '';
+
+function hideEmbedPlayer() {
+  const host = $('embedHost');
+  if (!host) return;
+  host.classList.add('hidden');
+  host.innerHTML = '';
+}
+
+function showEmbedPlayer(title, iframeSrc, height = 180) {
+  const host = $('embedHost');
+  if (!host) return;
+  if (!/^https:\/\/(www\.youtube-nocookie\.com|w\.soundcloud\.com)\//i.test(iframeSrc)) return;
+  clearAudioSource();
+  store.playing = false;
+  updatePlayerUI();
+  host.innerHTML = `
+    <div class="embed-head">
+      <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</span>
+      <button class="icon-btn sm" id="btnCloseEmbed" title="Закрыть">&times;</button>
+    </div>
+    <iframe src="${esc(iframeSrc)}" height="${height}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen loading="lazy"></iframe>
+  `;
+  host.classList.remove('hidden');
+  host.querySelector('#btnCloseEmbed').onclick = hideEmbedPlayer;
+}
+
+function extractYoutubeId(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.hostname.includes('youtu.be')) return u.pathname.replace(/^\/+/, '').split('/')[0];
+    if (u.hostname.includes('youtube.com')) {
+      return u.searchParams.get('v') || (u.pathname.match(/\/(?:shorts|embed)\/([a-zA-Z0-9_-]{6,})/)?.[1] || '');
+    }
+  } catch {}
+  return '';
+}
+
+async function getStandaloneInvidiousHost() {
+  if (standaloneInvidiousHost) return standaloneInvidiousHost;
+  try {
+    const r = await fetch('https://api.invidious.io/instances.json?sort_by=health');
+    const list = await r.json();
+    const pick = (Array.isArray(list) ? list : []).find(([, info]) => info && info.api && info.type === 'https');
+    if (pick && pick[0]) {
+      standaloneInvidiousHost = `https://${pick[0]}`;
+      return standaloneInvidiousHost;
+    }
+  } catch {}
+  return '';
+}
+
+async function searchStandaloneYoutube(q, limit = 10, offset = 0) {
+  const host = await getStandaloneInvidiousHost();
+  if (!host) return { more: false, items: [] };
+  const page = Math.floor(offset / 20) + 1;
+  const r = await fetch(`${host}/api/v1/search?q=${encodeURIComponent(q)}&type=video&page=${page}`);
+  if (!r.ok) return { more: false, items: [] };
+  const arr = await r.json();
+  const likes = new Set(loadLocalList('tact_local_likes').map(trackKey));
+  const raw = (Array.isArray(arr) ? arr : []).filter((v) => v && v.videoId && !v.liveNow);
+  const items = raw.slice(0, limit).map((v) => {
+    const thumbs = Array.isArray(v.videoThumbnails) ? v.videoThumbnails : [];
+    const cover = thumbs.find((x) => x.quality === 'medium')?.url || thumbs[0]?.url || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+    const item = {
+      source: 'youtube',
+      external_id: String(v.videoId),
+      title: String(v.title || 'YouTube'),
+      artist: String(v.author || 'YouTube'),
+      album: '',
+      genre: '',
+      duration: Number.isFinite(Number(v.lengthSeconds)) ? Math.round(Number(v.lengthSeconds)) : 0,
+      cover_url: cover,
+      stream_url: '',
+      source_url: `https://www.youtube.com/watch?v=${encodeURIComponent(v.videoId)}`,
+      is_preview: false,
+      popularity: Number(v.viewCount) || 0
+    };
+    item.liked = likes.has(trackKey(item));
+    return item;
+  });
+  return { more: raw.length >= 15, items };
+}
+
+async function openStandaloneSoundcloudUrl(url) {
+  const r = await fetch(`https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(url)}`);
+  if (!r.ok) throw new Error('SoundCloud не ответил на ссылку');
+  const data = await r.json();
+  const m = String(data?.html || '').match(/src="([^"]+)"/);
+  const src = m ? m[1].replace(/&amp;/g, '&') : '';
+  if (!src) throw new Error('Не удалось загрузить плеер SoundCloud');
+  const withAuto = src.includes('auto_play=') ? src : `${src}&auto_play=true`;
+  showEmbedPlayer(data.title || 'SoundCloud', withAuto, 166);
 }
 
 async function fetchStandaloneLyrics(track) {
@@ -1013,6 +1111,16 @@ function clearAudioSource() {
 }
 
 async function playTrack(rawTrack, queueList = null, idx = -1) {
+  if (store.standalone && rawTrack?.source === 'youtube' && rawTrack.external_id) {
+    recordLocalPlay(rawTrack);
+    showEmbedPlayer(
+      `${rawTrack.artist ? rawTrack.artist + ' — ' : ''}${rawTrack.title}`,
+      `https://www.youtube-nocookie.com/embed/${encodeURIComponent(rawTrack.external_id)}?autoplay=1&rel=0`,
+      210
+    );
+    return;
+  }
+  hideEmbedPlayer();
   try {
     const q = Array.isArray(queueList) && queueList.length ? queueList : [rawTrack];
     const qi = idx >= 0 ? idx : q.findIndex((t) => (t.id && t.id === rawTrack.id) || (t.external_id === rawTrack.external_id && t.source === rawTrack.source));
@@ -2057,8 +2165,9 @@ async function runSearch(query, immediate = false, setInput = false) {
 
   const fastSources = ['audius', 'hearthis', 'archive'].filter((k) => store.searchSources[k]);
   const slowSources = ['youtube', 'soundcloud'].filter((k) => store.searchSources[k]);
+  const standaloneSources = ['audius', 'hearthis', 'archive', 'youtube'].filter((k) => store.searchSources[k]);
   const hasYtdlp = store.status?.tools?.ytdlp !== false;
-  store.searchSlowPending = slowSources.length > 0 && hasYtdlp;
+  store.searchSlowPending = !store.standalone && slowSources.length > 0 && hasYtdlp;
   store.searchOffsetFast = 0;
   store.searchOffsetSlow = 0;
   store.searchHasMoreFast = false;
@@ -2091,7 +2200,7 @@ async function runSearch(query, immediate = false, setInput = false) {
     }
     if (store.standalone) {
       store.searchSlowPending = false;
-      searchStandalone(q, 20, 0, fastSources.length ? fastSources : ['audius', 'hearthis', 'archive'])
+      searchStandalone(q, 20, 0, standaloneSources.length ? standaloneSources : ['audius', 'hearthis', 'archive', 'youtube'])
         .then(({ items, hasMore }) => {
           if (seq !== searchSeq || fastCtrl.signal.aborted) return;
           store.searchResults = { community: [], external: items, suggestions: [], users: [], errors: {}, tools: {} };
@@ -2186,9 +2295,10 @@ async function loadMoreSearch() {
   store.searchLoadingMore = true;
   renderSearchResults();
 
+  const standaloneSources = ['audius', 'hearthis', 'archive', 'youtube'].filter((k) => store.searchSources[k]);
   if (store.standalone) {
     try {
-      const { items, hasMore } = await searchStandalone(q, 20, store.searchOffsetFast, fastSources);
+      const { items, hasMore } = await searchStandalone(q, 20, store.searchOffsetFast, standaloneSources);
       if (seq !== searchSeq) return;
       const existing = store.searchResults.external || [];
       const seen = new Set(existing.map((x) => `${x.source}:${x.external_id}`));
@@ -2371,7 +2481,7 @@ function renderView() {
     el.innerHTML = `
       <div class="hero">
         <div class="hero-cover ${isOwner ? 'editable' : ''}" id="plHeroCover" title="${isOwner ? 'Нажмите, чтобы загрузить обложку' : ''}">
-          ${playlistCoverHtml(playlist, 'hero-cover-inner').replace('class="cover hero-cover-inner"', 'style="width:100%;height:100%"')}
+          ${playlistCoverHtml(playlist, 'hero-cover-inner').replace('class="cover hero-cover-inner"', 'class="cover" style="width:100%;height:100%;border:none"')}
         </div>
         <div class="hero-info">
           <div class="hero-kicker">Плейлист${playlist.is_public ? ' · общий' : ''}</div>
@@ -2461,13 +2571,13 @@ function renderView() {
         </div>
       </div>
       <div class="toolbar" style="margin-top:-6px">
-        ${(store.standalone ? ['audius', 'hearthis', 'archive'] : ['audius', 'hearthis', 'archive', 'soundcloud', 'youtube']).map((key) =>
+        ${(store.standalone ? ['audius', 'hearthis', 'archive', 'youtube'] : ['audius', 'hearthis', 'archive', 'soundcloud', 'youtube']).map((key) =>
           `<button class="chip-btn ${s[key] ? 'active' : ''}" data-src="${key}">${key}</button>`
         ).join('')}
       </div>
       ${store.standalone ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
-        <span class="small-text muted">Автономный режим: Audius, Hearthis.at и Archive.org + тексты LRCLIB. Для SoundCloud / YouTube подключите ПК-сервер.</span>
+        <span class="small-text muted">Автономно: Audius, Hearthis, Archive, YouTube и ссылки SoundCloud ниже. Для полного поиска SoundCloud и фонового YouTube подключите ПК.</span>
         <button class="btn ghost sm" id="btnGoDevices">Подключить ПК</button>
       </div>` : (!hasYtdlp ? `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px">
@@ -2498,6 +2608,27 @@ function renderView() {
       e.preventDefault();
       const url = el.querySelector('#urlInput').value.trim();
       if (!url) return;
+      if (store.standalone) {
+        try {
+          if (/soundcloud\.com\//i.test(url)) {
+            await openStandaloneSoundcloudUrl(url);
+            el.querySelector('#urlInput').value = '';
+          } else {
+            const vid = extractYoutubeId(url);
+            if (vid) {
+              showEmbedPlayer('YouTube', `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?autoplay=1&rel=0`, 210);
+              el.querySelector('#urlInput').value = '';
+            } else if (/^https?:\/\/.+\.(mp3|m4a|ogg|wav|flac)(\?.*)?$/i.test(url)) {
+              const t = { source: 'direct', external_id: url, title: url.split('/').pop().split('?')[0] || 'Audio', artist: 'Direct', duration: 0, cover_url: '', stream_url: url, source_url: url };
+              el.querySelector('#urlInput').value = '';
+              playTrack(t, [t], 0);
+            } else {
+              toast('В автономном режиме поддерживаются прямые ссылки, SoundCloud и YouTube.');
+            }
+          }
+        } catch (err) { toast(err.message); }
+        return;
+      }
       try {
         const res = await api('/api/tracks/from-url', { method: 'POST', json: { url, isPublic: true } });
         el.querySelector('#urlInput').value = '';
@@ -2861,7 +2992,7 @@ function renderView() {
         </label>
         <div class="field">
           <label>Discord Application ID (Client ID)</label>
-          <input class="input" id="cfgDiscordId" value="${esc(store.appSettings?.discord_client_id || '')}" placeholder="Например: 1234567890123456789">
+          <input class="input" id="cfgDiscordId" value="${esc(store.appSettings?.discord_client_id || '')}" placeholder="1583956530020098181">
         </div>
         <div class="muted small-text" style="margin-top:6px">Создайте приложение в Discord Developer Portal (Applications -> New) и вставьте Application ID.</div>
         <div style="margin-top:10px">
@@ -3151,6 +3282,28 @@ function toggleAccountMenu() {
 }
 
 function openProfileModal() {
+  if (store.standalone) {
+    openModal(`
+      <h3>Локальный профиль</h3>
+      <div class="muted small-text" style="margin-bottom:10px">В автономном режиме лайки и история хранятся на этом устройстве. Для общего аккаунта подключите ПК-сервер.</div>
+      <div class="field"><label>Имя</label><input class="input" id="pName" value="${esc(store.user?.display_name || '')}" maxlength="40"></div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="pConnectSrv">Подключить сервер</button>
+        <button class="btn" id="pSave">Сохранить</button>
+      </div>
+    `, (box) => {
+      box.querySelector('#pConnectSrv').onclick = openAuthModal;
+      box.querySelector('#pSave').onclick = () => {
+        const name = box.querySelector('#pName').value.trim() || 'Автономно';
+        localStorage.setItem('tact_local_name', name);
+        store.user = { ...store.user, display_name: name };
+        updateAccountButton();
+        closeModal();
+        toast('Имя сохранено');
+      };
+    });
+    return;
+  }
   openModal(`
     <h3>Профиль</h3>
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
@@ -3182,6 +3335,45 @@ function openProfileModal() {
 }
 
 function openAuthModal() {
+  if (store.standalone) {
+    openModal(`
+      <h3>Аккаунт и вход</h3>
+      <div class="muted small-text" style="margin-bottom:12px">Сейчас включён автономный режим — для входа, регистрации, друзей и синхронизации с ПК подключите сервер (например, ваш ПК в одной Wi-Fi сети или ссылку с кодом <code>?pair=КОД</code>).</div>
+      <div class="field">
+        <label>Адрес сервера или ссылка ?pair=КОД</label>
+        <input class="input" id="mSrvUrl" value="${esc(store.serverUrl)}" placeholder="http://192.168.1.10:4321">
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="mSrvCancel">Отмена</button>
+        <button class="btn" id="mSrvGo">Подключиться</button>
+      </div>
+    `, (box) => {
+      box.querySelector('#mSrvCancel').onclick = closeModal;
+      box.querySelector('#mSrvGo').onclick = async () => {
+        const raw = box.querySelector('#mSrvUrl').value.trim();
+        if (!raw) return toast('Введите адрес сервера');
+        try {
+          const { baseUrl, pairCode } = parseServerInput(raw);
+          const r = await fetch(`${baseUrl}/api/health`);
+          if (!r.ok) throw new Error('Сервер не ответил');
+          localStorage.setItem('tact_server_url', baseUrl);
+          store.serverUrl = baseUrl;
+          store.standalone = false;
+          if (pairCode) {
+            const claim = await api('/api/auth/claim-pair', { method: 'POST', json: { code: pairCode } });
+            store.token = claim.token;
+            store.user = claim.user;
+            localStorage.setItem('tact_token', claim.token);
+          }
+          toast('Подключено к ' + baseUrl);
+          location.reload();
+        } catch (err) {
+          toast('Не удалось подключиться: ' + err.message);
+        }
+      };
+    });
+    return;
+  }
   openModal(`
     <h3>Аккаунт</h3>
     <div class="field"><label>Логин</label><input class="input" id="aUser" autocomplete="username"></div>
@@ -3670,7 +3862,7 @@ async function init() {
   }
 
   if (store.standalone) {
-    store.user = { id: 0, username: 'local', display_name: 'Автономно', bio: '' };
+    store.user = { id: 0, username: 'local', display_name: localStorage.getItem('tact_local_name') || 'Автономно', bio: '' };
     setBootProgress(50, 'Загрузка хитов...');
     await Promise.race([
       Promise.allSettled([loadTracks(), loadLikes(), loadHistory()]),

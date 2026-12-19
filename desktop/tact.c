@@ -252,7 +252,7 @@ static void maybe_offer_deps(void) {
         MB_YESNO | MB_ICONQUESTION
     );
     if (choice == IDYES) {
-        wchar_t cmd[] = L"powershell.exe -NoExit -ExecutionPolicy Bypass -Command \"winget install --id yt-dlp.yt-dlp -e --accept-source-agreements --accept-package-agreements; winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements; Write-Host 'Готово! Можно закрыть окно.' -ForegroundColor Green\"";
+        wchar_t cmd[] = L"powershell.exe -NoExit -ExecutionPolicy Bypass -Command \"winget install --id yt-dlp.yt-dlp --source winget -e --accept-source-agreements --accept-package-agreements; winget install --id Gyan.FFmpeg --source winget -e --accept-source-agreements --accept-package-agreements; Write-Host 'Готово! Можно закрыть окно.' -ForegroundColor Green\"";
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
@@ -759,6 +759,107 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static int find_node_exe(wchar_t *out, size_t cap) {
+    if (SearchPathW(NULL, L"node.exe", NULL, (DWORD)cap, out, NULL) > 0) return 1;
+
+    const wchar_t *fixed[] = {
+        L"C:\\Program Files\\nodejs\\node.exe",
+        L"C:\\Program Files (x86)\\nodejs\\node.exe",
+        NULL
+    };
+    for (int i = 0; fixed[i] != NULL; i++) {
+        if (GetFileAttributesW(fixed[i]) != INVALID_FILE_ATTRIBUTES) {
+            _snwprintf(out, cap - 1, L"%ls", fixed[i]);
+            out[cap - 1] = L'\0';
+            return 1;
+        }
+    }
+
+    wchar_t base[MAX_PATH];
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH) > 0) {
+        _snwprintf(out, cap - 1, L"%ls\\Programs\\nodejs\\node.exe", base);
+        out[cap - 1] = L'\0';
+        if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
+
+        _snwprintf(out, cap - 1, L"%ls\\Microsoft\\WinGet\\Links\\node.exe", base);
+        out[cap - 1] = L'\0';
+        if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
+    }
+    if (GetEnvironmentVariableW(L"NVM_SYMLINK", base, MAX_PATH) > 0) {
+        _snwprintf(out, cap - 1, L"%ls\\node.exe", base);
+        out[cap - 1] = L'\0';
+        if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
+    }
+    return 0;
+}
+
+static int start_node_server(void) {
+    wchar_t node_exe[MAX_PATH];
+    if (!find_node_exe(node_exe, MAX_PATH)) {
+        MessageBoxW(
+            NULL,
+            L"Node.js не найден.\nУстановите Node.js LTS (>= 22.5) командой:\nwinget install --id OpenJS.NodeJS.LTS --source winget -e\nили с сайта https://nodejs.org/",
+            L"tact",
+            MB_OK | MB_ICONERROR
+        );
+        return 0;
+    }
+
+    wchar_t data_dir[MAX_PATH];
+    wchar_t log_path[MAX_PATH];
+    _snwprintf(data_dir, MAX_PATH - 1, L"%ls\\data", g_root);
+    data_dir[MAX_PATH - 1] = L'\0';
+    CreateDirectoryW(data_dir, NULL);
+    _snwprintf(log_path, MAX_PATH - 1, L"%ls\\server.log", data_dir);
+    log_path[MAX_PATH - 1] = L'\0';
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE log_file = CreateFileW(log_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    wchar_t srv_cmd[MAX_PATH * 2 + 64];
+    _snwprintf(srv_cmd, sizeof(srv_cmd) / sizeof(srv_cmd[0]) - 1,
+               L"\"%ls\" \"%ls\\server\\server.js\"", node_exe, g_root);
+    srv_cmd[sizeof(srv_cmd) / sizeof(srv_cmd[0]) - 1] = L'\0';
+
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (log_file != INVALID_HANDLE_VALUE) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = log_file;
+        si.hStdError = log_file;
+        si.hStdInput = NULL;
+    }
+    memset(&g_server_pi, 0, sizeof(g_server_pi));
+
+    BOOL ok = CreateProcessW(NULL, srv_cmd, NULL, NULL, (log_file != INVALID_HANDLE_VALUE),
+                             CREATE_NO_WINDOW, NULL, g_root, &si, &g_server_pi);
+    if (log_file != INVALID_HANDLE_VALUE) CloseHandle(log_file);
+    if (!ok) {
+        MessageBoxW(NULL, L"Не удалось запустить сервер Node.js.", L"tact", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    g_started_server = 1;
+    for (int tries = 0; tries < 100; tries++) {
+        if (port_open(SERVER_PORT)) return 1;
+        if (WaitForSingleObject(g_server_pi.hProcess, 0) == WAIT_OBJECT_0) break;
+        Sleep(100);
+    }
+
+    MessageBoxW(
+        NULL,
+        L"Сервер tact не запустился на порту 4321.\nПроверьте, что установлен Node.js >= 22.5, и посмотрите data\\server.log.",
+        L"tact",
+        MB_OK | MB_ICONERROR
+    );
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     (void)prev;
     (void)show;
@@ -796,23 +897,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     load_window_state();
 
     if (!port_open(SERVER_PORT)) {
-        wchar_t srv_cmd[MAX_PATH + 64];
-        _snwprintf(srv_cmd, sizeof(srv_cmd) / sizeof(srv_cmd[0]) - 1,
-                   L"node.exe \"%ls\\server\\server.js\"", g_root);
-        srv_cmd[sizeof(srv_cmd) / sizeof(srv_cmd[0]) - 1] = L'\0';
-
-        STARTUPINFOW si;
-        memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        memset(&g_server_pi, 0, sizeof(g_server_pi));
-
-        if (CreateProcessW(NULL, srv_cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_root, &si, &g_server_pi)) {
-            g_started_server = 1;
-            int tries = 0;
-            while (tries < 50 && !port_open(SERVER_PORT)) {
-                Sleep(100);
-                tries++;
-            }
+        if (!start_node_server()) {
+            WSACleanup();
+            if (mutex) CloseHandle(mutex);
+            return 1;
         }
     }
 

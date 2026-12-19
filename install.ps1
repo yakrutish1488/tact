@@ -10,30 +10,52 @@
   $tmpZip = Join-Path $env:TEMP 'tact-install.zip'
   $tmpExtract = Join-Path $env:TEMP 'tact-install-extract'
 
-  function Test-ToolInstalled([string]$exeName) {
-    if (Get-Command $exeName -ErrorAction SilentlyContinue) { return $true }
+  function Find-ToolPath([string]$exeName) {
+    $cmd = Get-Command $exeName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
     $flatDirs = @(
+      'C:\Program Files\nodejs',
+      'C:\Program Files (x86)\nodejs',
+      (Join-Path $env:LOCALAPPDATA 'Programs\nodejs'),
       (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
       (Join-Path $env:USERPROFILE 'scoop\shims'),
       'C:\ProgramData\chocolatey\bin',
-      'C:\ffmpeg\bin',
-      'C:\Program Files\nodejs'
+      'C:\ffmpeg\bin'
     )
+    if ($env:NVM_SYMLINK) { $flatDirs += $env:NVM_SYMLINK }
     foreach ($d in $flatDirs) {
-      if ($d -and (Test-Path (Join-Path $d $exeName))) { return $true }
+      if ($d) {
+        $p = Join-Path $d $exeName
+        if (Test-Path $p) { return $p }
+      }
     }
     $pkgs = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
     if (Test-Path $pkgs) {
       $hit = Get-ChildItem -Path $pkgs -Filter $exeName -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($hit) { return $true }
+      if ($hit) { return $hit.FullName }
     }
-    return $false
+    return $null
+  }
+
+  function Test-NodeReady {
+    $nodePath = Find-ToolPath 'node.exe'
+    if (-not $nodePath) { return $false }
+    try {
+      $verRaw = (& $nodePath -v 2>$null).Trim().TrimStart('v')
+      $parts = $verRaw.Split('.')
+      $maj = [int]$parts[0]
+      $min = if ($parts.Count -gt 1) { [int]$parts[1] } else { 0 }
+      return ($maj -gt 22 -or ($maj -eq 22 -and $min -ge 5))
+    } catch {
+      return $false
+    }
   }
 
   function Refresh-SessionPath {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+    $extra = @('C:\Program Files\nodejs', (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'))
+    $env:Path = (@($machine, $user) + $extra | Where-Object { $_ }) -join ';'
   }
 
   Write-Host '[tact] Installing tact...' -ForegroundColor Cyan
@@ -48,18 +70,15 @@
   if (Test-Path $tmpZip) { Remove-Item -Force $tmpZip }
   if (Test-Path $tmpExtract) { Remove-Item -Recurse -Force $tmpExtract }
 
-  $downloaded = $false
   try {
     Write-Host '[tact] Downloading latest release...'
     Invoke-WebRequest -Uri $releaseUrl -OutFile $tmpZip -UseBasicParsing
-    $downloaded = $true
   } catch {
     Write-Host '[tact] Release zip not found, downloading source archive from main...'
     Invoke-WebRequest -Uri $sourceUrl -OutFile $tmpZip -UseBasicParsing
-    $downloaded = $true
   }
 
-  if (-not $downloaded -or -not (Test-Path $tmpZip)) {
+  if (-not (Test-Path $tmpZip)) {
     throw 'Failed to download tact archive from GitHub.'
   }
 
@@ -85,21 +104,27 @@
 
   $hasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
   if ($hasWinget) {
-    if (-not (Test-ToolInstalled 'node.exe')) {
-      Write-Host '[tact] Installing Node.js LTS...'
-      winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+    if (-not (Test-NodeReady)) {
+      Write-Host '[tact] Installing Node.js LTS (>= 22.5)...'
+      winget install --id OpenJS.NodeJS.LTS --source winget -e --accept-source-agreements --accept-package-agreements
       Refresh-SessionPath
     }
-    if (-not (Test-ToolInstalled 'yt-dlp.exe')) {
+    if (-not (Find-ToolPath 'yt-dlp.exe')) {
       Write-Host '[tact] Installing yt-dlp...'
-      winget install --id yt-dlp.yt-dlp -e --accept-source-agreements --accept-package-agreements
+      winget install --id yt-dlp.yt-dlp --source winget -e --accept-source-agreements --accept-package-agreements
     }
-    if (-not (Test-ToolInstalled 'ffmpeg.exe')) {
+    if (-not (Find-ToolPath 'ffmpeg.exe')) {
       Write-Host '[tact] Installing FFmpeg...'
-      winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
+      winget install --id Gyan.FFmpeg --source winget -e --accept-source-agreements --accept-package-agreements
     }
   } else {
-    Write-Host '[tact] winget not found; install Node.js LTS, yt-dlp, and FFmpeg manually if needed.' -ForegroundColor Yellow
+    Write-Host '[tact] winget not found; install Node.js LTS (>= 22.5), yt-dlp, and FFmpeg manually.' -ForegroundColor Yellow
+  }
+
+  Refresh-SessionPath
+  if (-not (Test-NodeReady)) {
+    Write-Host '[tact] ERROR: Node.js >= 22.5 was not found. Install Node.js LTS from https://nodejs.org/ and run tact again.' -ForegroundColor Red
+    return
   }
 
   $exePath = Join-Path $installDir 'desktop\tact.exe'
@@ -123,8 +148,9 @@
   if (Test-Path $exePath) {
     $sc.TargetPath = $exePath
   } else {
+    $nodeBin = Find-ToolPath 'node.exe'
     $sc.TargetPath = 'cmd.exe'
-    $sc.Arguments = "/c start http://127.0.0.1:4321 && node `"$installDir\server\server.js`""
+    $sc.Arguments = "/c start http://127.0.0.1:4321 && `"$nodeBin`" `"$installDir\server\server.js`""
   }
   $sc.Save()
 
@@ -134,7 +160,8 @@
   if (Test-Path $exePath) {
     Start-Process -FilePath $exePath -WorkingDirectory $installDir
   } else {
-    Start-Process -FilePath 'node' -ArgumentList "`"$installDir\server\server.js`"" -WorkingDirectory $installDir
+    $nodeBin = Find-ToolPath 'node.exe'
+    Start-Process -FilePath $nodeBin -ArgumentList "`"$installDir\server\server.js`"" -WorkingDirectory $installDir
     Start-Sleep -Milliseconds 1200
     Start-Process 'http://127.0.0.1:4321'
   }
