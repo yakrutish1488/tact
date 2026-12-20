@@ -258,6 +258,7 @@ export async function generateLyricsFromSubtitles(track, localFilePath, geniusTo
             '--no-playlist',
             '--no-warnings',
             '-o', path.join(tmpDir, 'sub.%(ext)s'),
+            '--',
             track.source_url
           ],
           { timeout: 20000, windowsHide: true }

@@ -48,6 +48,7 @@ static int g_shown_hint = 0;
 static int g_attach_tries = 0;
 static int g_start_hidden = 0;
 static int g_edge_crop_top = 0;
+static HANDLE g_job = NULL;
 static HWND g_host_hwnd = NULL;
 static HWND g_edge_hwnd = NULL;
 static HWND g_render_hwnd = NULL;
@@ -741,6 +742,10 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             CloseHandle(g_server_pi.hThread);
             g_started_server = 0;
         }
+        if (g_job) {
+            CloseHandle(g_job);
+            g_job = NULL;
+        }
         if (g_bg_brush) {
             DeleteObject(g_bg_brush);
             g_bg_brush = NULL;
@@ -845,6 +850,19 @@ static int start_node_server(void) {
     }
 
     g_started_server = 1;
+    // Bind server to a kill-on-close Job Object so node.exe exits even if tact.exe is force-killed
+    g_job = CreateJobObjectW(NULL, NULL);
+    if (g_job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            AssignProcessToJobObject(g_job, g_server_pi.hProcess);
+        } else {
+            CloseHandle(g_job);
+            g_job = NULL;
+        }
+    }
     for (int tries = 0; tries < 100; tries++) {
         if (port_open(SERVER_PORT)) return 1;
         if (WaitForSingleObject(g_server_pi.hProcess, 0) == WAIT_OBJECT_0) break;

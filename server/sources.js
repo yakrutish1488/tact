@@ -408,6 +408,7 @@ async function searchYtdlp(source, query, limit, offset, signal) {
       '--extractor-retries', '1',
       ...ffmpegArgs(),
       ...cookieArgs(),
+      '--',
       prefix + query
     ],
     { timeout: offset > 0 ? 18000 : 12500, maxBuffer: 6 * 1024 * 1024, windowsHide: true, signal: signal || undefined }
@@ -661,7 +662,7 @@ export async function resolveTrackFromUrl(rawUrl) {
   try {
     ({ stdout } = await execFileAsync(
       tools.ytdlp,
-      ['-f', 'bestaudio/best', '--dump-json', '--no-playlist', '--no-warnings', ...cookieArgs(), rawUrl],
+      ['-f', 'bestaudio/best', '--dump-json', '--no-playlist', '--max-filesize', '120M', '--no-warnings', ...cookieArgs(), '--', rawUrl],
       { timeout: 18000, maxBuffer: 6 * 1024 * 1024, windowsHide: true }
     ));
   } catch (err) {
@@ -832,6 +833,8 @@ export async function downloadToCache(track, cacheDir, extHint = '') {
       ...ffmpegArgs(),
       ...cookieArgs(),
       '-o', outTpl,
+      '--max-filesize', '120M',
+      '--',
       track.source_url
     ],
     { timeout: 35000, maxBuffer: 1024 * 1024, windowsHide: true }
@@ -895,6 +898,7 @@ export async function resolveStreamInfo(track, signal = null) {
         '--socket-timeout', '3',
         ...ffmpegArgs(),
         ...cookieArgs(),
+        '--',
         key
       ],
       { timeout: 14000, maxBuffer: 512 * 1024, windowsHide: true, signal: signal || undefined }

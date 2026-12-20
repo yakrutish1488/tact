@@ -114,7 +114,7 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
   }
 
   function broadcastJam(jam) {
-    const msg = { type: 'jam', jam: jamPayload(jam) };
+    const msg = { type: 'jam', jam: jamPayload(jam), serverNow: Date.now() };
     for (const uid of jam.members) {
       broadcast(uid, msg);
     }
@@ -334,7 +334,7 @@ export function createConnectHub(authFromToken, getUserPublic, onStateChange) {
         updatedAt: Date.now()
       };
       jam.updatedAt = Date.now();
-      const packet = { type: 'jam_state', code: jam.code, state: jam.state, fromUserId: client.userId };
+      const packet = { type: 'jam_state', code: jam.code, state: jam.state, fromUserId: client.userId, serverNow: Date.now() };
       for (const uid of jam.members) {
         const umap = users.get(uid);
         if (!umap) continue;

@@ -104,6 +104,7 @@ const store = {
   nativeAudio: { native: false, devices: [] },
   pairInfo: null,
   lastStatePush: 0,
+  serverClockOffset: 0,
   activeLyricIdx: -1,
   seeking: false
 };
@@ -833,6 +834,7 @@ function connectWs() {
         }
       }
     } else if (msg.type === 'jam') {
+      if (Number.isFinite(msg.serverNow)) store.serverClockOffset = msg.serverNow - Date.now();
       store.jam = msg.jam || null;
       updateJamBanner();
       const st = store.jam?.state;
@@ -844,6 +846,7 @@ function connectWs() {
       }
       if (store.view === 'friends') renderView();
     } else if (msg.type === 'jam_state' && msg.state) {
+      if (Number.isFinite(msg.serverNow)) store.serverClockOffset = msg.serverNow - Date.now();
       if (store.jam && msg.code === store.jam.code && msg.state.updatedByDeviceId !== store.deviceId) {
         store.jam.state = msg.state;
         await applyJamState(msg.state);
@@ -885,7 +888,7 @@ async function applyJamState(s) {
   clearTimeout(jamSyncTimer);
   applyingJamSync = true;
   try {
-    const elapsed = s.playing && s.updatedAt ? Math.max(0, (Date.now() - s.updatedAt) / 1000) : 0;
+    const elapsed = s.playing && s.updatedAt ? Math.max(0, (Date.now() + (store.serverClockOffset || 0) - s.updatedAt) / 1000) : 0;
     const targetPos = (Number(s.position) || 0) + elapsed;
     const sameTrack = store.currentTrack && (
       (s.track.id && store.currentTrack.id === s.track.id) ||
